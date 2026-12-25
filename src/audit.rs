@@ -7,6 +7,7 @@ use crate::diag::Loc;
 use crate::ir::*;
 use crate::sim::{self, Trace};
 use crate::vc;
+use crate::vm::Violation;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -249,30 +250,43 @@ fn affected(p: &Program, at: At) -> Vec<vc::Unit> {
 /// 목표 하나를 다시 찾는 데 들이는 틱. 시간이 아니라 양으로 정해 두면 감사 결과가 늘 같다.
 const TICKS: u64 = 300_000;
 
+/// 싼 확인부터 한다: 시나리오, 짧은 무작위 실행, 목표, 증명.
 fn kill(p: &Program, at: At, witness: &[Option<Trace>]) -> Option<String> {
-    for u in affected(p, at) {
-        if let Some(o) = vc::verify(p, u, true).into_iter().find(|o| !o.ok()) {
-            return Some(match o.rule {
-                Some(r) => format!("rule {r}"),
-                None => format!("{} {}", o.code, o.unit),
-            });
-        }
-    }
     let c = compile(p, true);
     let mut seen = vec![false; p.rules.len()];
+    let broken = |v: &Violation| match &v.rule {
+        Some(r) => format!("rule {r}"),
+        None if p.systems.iter().any(|s| s.name == v.unit) => format!("{} system {}", v.code, v.unit),
+        None => format!("{} {}", v.code, v.unit),
+    };
     for i in 0..p.scenarios.len() {
-        if sim::scenario(p, &c, i, &mut seen).error.is_some() {
-            return Some(format!("scenario {}", p.scenarios[i].name));
+        let r = sim::scenario(p, &c, i, &mut seen);
+        if r.error.is_some() {
+            return Some(r.found.map_or_else(|| format!("scenario {}", p.scenarios[i].name), |f| broken(&f.v)));
         }
     }
+    if let Some(f) = sim::fuzz(p, &c, 12, 600, &mut seen).0.first() {
+        return Some(broken(&f.v));
+    }
     for (g, d) in p.goals.iter().enumerate() {
-        let again = witness[g].as_ref().is_some_and(|t| sim::replay(&c, g, d.within, t, &mut seen).is_some());
-        let effort = sim::Effort { time: Duration::from_secs(20), ticks: TICKS, threads: 1 };
-        if !again && sim::search(p, &c, g, effort, witness[g].as_ref()).0.is_none() {
+        let known = witness[g].as_ref();
+        if known.is_some_and(|t| sim::replay(&c, g, d.within, t, &mut seen).is_some()) {
+            continue;
+        }
+        let effort = sim::Effort { time: Duration::from_secs(300), ticks: TICKS, threads: 1 };
+        let (found, _, bad) = sim::search(p, &c, g, effort, known);
+        if let Some(f) = bad {
+            return Some(broken(&f.v));
+        }
+        if found.is_none() {
             return Some(format!("goal {}", d.name));
         }
     }
-    None
+    let bad = |u| vc::verify(p, u, true).into_iter().find(|o| !o.ok());
+    affected(p, at).into_iter().find_map(bad).map(|o| match o.rule {
+        Some(r) => format!("rule {r}"),
+        None => format!("{} {}", o.code, o.unit),
+    })
 }
 
 pub fn audit(p: &Program, witness: &[Option<Trace>], max: usize, progress: impl Fn(usize, usize) + Sync) -> (Vec<Mutant>, usize) {
@@ -327,6 +341,7 @@ mod tests {
         let games = [
             (own, rules),
             (include_str!("../template/src/game.moru"), include_str!("../template/spec/spec.moru")),
+            (include_str!("../examples/bricks/src/game.moru"), include_str!("../examples/bricks/spec/spec.moru")),
         ];
         let mut skipped = 0;
         for (src, spec) in games {
@@ -334,16 +349,17 @@ mod tests {
             assert!(vc::verify_all(&p).iter().all(|o| o.ok()));
             let mut m = Mutator { left: usize::MAX, count: 0, done: None, at: At::Start };
             m.program(&mut p.clone());
-            for left in (0..m.count).step_by(1 + m.count / 90) {
+            for left in (0..m.count).step_by(1 + m.count / 150) {
                 let mut q = p.clone();
                 let mut m = Mutator { left, count: 0, done: None, at: At::Start };
                 m.program(&mut q);
                 let near = affected(&q, m.at);
                 assert!(!near.is_empty() || matches!(m.at, At::Fn(_) | At::Action(_)));
                 for u in vc::units(&q) {
+                    let ok = vc::verify(&q, u, true).iter().all(|o| o.ok()); // 어떤 변이에도 멈추지 않는다
                     if !near.contains(&u) && !matches!(u, vc::Unit::Draw | vc::Unit::Specs) {
                         skipped += 1;
-                        assert!(vc::verify(&q, u, true).iter().all(|o| o.ok()), "{:?} → {u:?}", m.done);
+                        assert!(ok, "{:?} → {u:?}", m.done);
                     }
                 }
             }

@@ -13,7 +13,8 @@ scenario paddle_follows for PADDLE {
 
 intent SCORE "벽돌 하나에 1점이고, 한 번에 하나만 깨진다"
 rule one_at_a_time for SCORE: step left >= old(left) - 1 or old(mode) != Mode.Play
-rule score_is_broken_bricks for SCORE: always score == BRICKS - left
+rule score_is_broken_bricks for SCORE: always score == count(i in 0 to BRICKS - 1: broken[i])
+rule left_is_the_rest for SCORE: always left == BRICKS - score
 
 intent WIN "벽돌을 모두 깨면 이긴다"
 rule empty_wins for WIN: always left == 0 implies mode == Mode.Win

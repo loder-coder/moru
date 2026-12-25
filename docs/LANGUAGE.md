@@ -14,8 +14,9 @@
 
 | 위치 | 넣는 것 |
 |---|---|
-| `src/*.moru` | game const enum state pool array data map palette sprite sound fn action system start draw tick |
+| `src/*.moru` | game const enum state save pool array data map palette sprite sound music fn action system start draw tick |
 | `spec/*.moru` | intent rule goal scenario |
+| `art/*.png` | 그림 파일 (없어도 됨) |
 
 ## 선언
 
@@ -33,6 +34,8 @@ state {                                  // 전역 상태. 모두 초깃값이 �
   left: bool = false
 }
 
+save { best: int[0 to 999] = 0 }         // state와 같지만 게임을 꺼도 남는다
+
 pool foes[16] { x: int[0 to 304]  y: int[-16 to 240] }   // 최대 16개까지 살아 있는 원소
 array board[200]: int[0 to 7] = 0        // 바뀌는 배열. 초깃값 하나 또는 [목록]
 data wave[4]: int[0 to 99] = [10, 20, 35, 50]            // 바뀌지 않는 표
@@ -41,7 +44,18 @@ map level { "#####" "#.o.#" "#####" }    // 바뀌지 않는 글자 격자. leve
 palette { a: #ff8800 }                   // 스프라이트용 소문자 색 추가
 sprite ship { "..W.." ".WSW." "WWWWW" }  // 글자 하나가 픽셀 하나, . 은 투명
 sound hit { freq: 300, slide: -200, ms: 150, volume: 40, noise: 50 }
+music theme {                            // 되풀이되는 배경 음악. 칸 하나가 16분음표
+  tempo: 110
+  volume: 25
+  square:   "C4 - E4 . | G4 - - -"       // 음(옥타브 1~8, C#4 Bb3), - 이어 가기, . 쉼
+  triangle: "C2 - - - | G2 - - -"        // 줄: square pulse triangle drum. 짧은 줄은 되풀이된다
+  drum:     "k . h . | s . h h"          // k 킥, s 스네어, h 하이햇
+}
 ```
+
+`sprite boss = "boss.png"` 는 `art/boss.png` 를 그대로 쓴다. `sprite walk = "hero.png" cut (16, 0, 16, 16)` 은 그 그림에서 (x, y, 폭, 높이)만 잘라 쓴다. 반투명은 없다: 반보다 옅은 점은 투명, 나머지는 불투명이 된다.
+
+`save` 의 값은 켤 때 **범위 안의 무엇이든** 될 수 있다고 보고 증명한다(저장 파일은 옛 버전이 남긴 것일 수도 있다). 그래서 `always best >= score` 는 되지만 `always best == score` 는 start에서 깨진다. 파일의 값이 범위 밖이면 초깃값으로 시작한다. 저장은 저절로 된다.
 
 색: `#RRGGBB` 또는 이름. 스프라이트 글자는 괄호 안:
 black(K) ink(I) slate(D) gray(A) white(W) red(R) orange(O) yellow(Y) lime(L) green(G) teal(T) navy(N) blue(B) sky(S) cyan(C) violet(V) pink(P) brown(U).
@@ -72,7 +86,7 @@ system arrive when mode == Mode.Play writes foes, wait, random {          // 매
   }
 }
 
-system fall when mode == Mode.Play writes foes, hp, mode, score {
+system fall when mode == Mode.Play writes foes, hp, mode, score, best {
   for f in foes {
     if low(f.y) {
       kill f
@@ -82,15 +96,20 @@ system fall when mode == Mode.Play writes foes, hp, mode, score {
     }
   }
   score = min(score + 1, 999)
+  best = max(best, score)
+}
+
+system band {                            // 아무 상태도 바꾸지 않으면 writes 를 쓰지 않는다
+  if mode == Mode.Play { play theme } else { stop music }
 }
 
 start { wait = 30 }                      // 처음 한 번 (없어도 됨)
-tick { begin arrive fall }               // 모든 system을 실행 순서대로 정확히 한 번씩
+tick { begin arrive fall band }             // 모든 system을 실행 순서대로 정확히 한 번씩
 
 draw {
   background(#black)
   for f in foes { image(ship, f.x, f.y) }
-  text(4, 4, #white, "체력 {hp}")
+  text(4, 4, #white, "체력 {hp}  최고 {best}")
 }
 ```
 
@@ -110,6 +129,7 @@ draw {
 | `spawn foes { x: 1, y: 2 } else { }` | 모든 필드를 적는다. else는 풀이 가득 찼을 때 |
 | `kill f` / `clear foes` / `fill board = 0` | 원소 제거 / 풀 비우기 / 배열 채우기 |
 | `do 이름(인자)` / `play 소리` | |
+| `play 음악` / `stop music` | 배경 음악을 바꾼다 / 끈다. 이미 나오는 음악이면 그대로 이어진다 |
 | `assert 식` | 증명하고, 뒤에서 사실로 쓴다 |
 | `assume 식 "이유"` | 증명 없이 믿는다. 보고서에 공개된다. 되도록 쓰지 않는다 |
 
@@ -118,10 +138,11 @@ draw {
 - `+ - * / %` (`/` 는 내림, 나누는 수는 1 이상이어야 함) · `== != < <= > >=` (이어 쓰기 불가) · `not and or implies` (단락 평가) · `if c then a else b`
 - `abs(x) min(a,b) max(a,b) clamp(x,lo,hi)` · `overlap(ax,ay,aw,ah, bx,by,bw,bh)` 두 사각형이 겹치는가
 - `rand(lo to hi)`: system/action/start의 let, 대입, spawn 값에서만
-- `count(foes)` · `any(f in foes: 조건)` · `len(배열)` · `width(맵 또는 스프라이트)` `height(..)`
+- 모아 세기: `count(f in foes: 조건)` `any(..)` `all(..)` `sum(f in foes: 정수식)`. 배열은 첨자로: `count(i in 0 to len(board) - 1: board[i] > 0)`. 범위의 끝은 상수. `count(foes)` 는 살아 있는 수
+- `len(배열)` · `width(맵 또는 스프라이트)` `height(..)`
 - 원소: `f.필드`, `f.alive`, `f.id`(자리 번호. 같은 풀끼리 비교할 때 `a.id != b.id`)
 - 입력(system/action/draw에서만): `held(Key.Left)` 누르고 있음, `pressed(Key.A)` 이번 틱에 새로 누름, `mouse_x mouse_y`
-- 키: Left Right Up Down, A(Z/Space), B(X), Start(Enter), Select(Shift), Click(마우스 왼쪽)
+- 키: Left Right Up Down, A(Z/Space), B(X), Start(Enter), Select(Shift), Click(마우스 왼쪽). 게임패드도 저절로 된다: 십자키와 왼쪽 스틱, A → A, B·X → B, Start, Back → Select
 
 ### 그리기 (draw 안에서만, 상태를 못 바꾼다)
 
@@ -136,6 +157,8 @@ intent FUN "타격감이 좋다" manual                          // 기계가 �
 rule dead_is_over for LIFE: always hp == 0 implies mode == Mode.Over
 rule score_grows for LIFE: step score >= old(score) or old(mode) != Mode.Play
 rule foes_on_screen for LIFE: each f in foes: f.y <= 240
+rule none_landed for LIFE: always count(f in foes: f.y > 201) == 0
+rule best_is_best for LIFE: always best >= score
 
 goal can_lose for LIFE: reach mode == Mode.Over within 3600 toward 0 - hp
 
@@ -146,6 +169,8 @@ scenario start_game for LIFE {
   mouse (100, 50)
   wait 10
   expect mode == Mode.Play and hp == 3
+  restart                      // 껐다 켠다. save만 남는다
+  expect mode == Mode.Title and best > 0
 }
 ```
 
@@ -156,7 +181,7 @@ scenario start_game for LIFE {
 | 타입 범위, 첨자, 나눗셈, 이중 kill | 모든 입력에서 언제나 | 증명 |
 | `rule always` | start 뒤와 **모든 system이 끝날 때마다** 참 | 증명 (귀납) |
 | `rule step` | system 하나의 전후. `old(x)` 는 그 system 시작 때 값 | 증명 |
-| `rule each` | 풀의 살아 있는 모든 원소에 대해 always | 증명 (array와 any는 못 읽음) |
+| `rule each` | 풀의 살아 있는 모든 원소에 대해 always | 증명 (array의 칸을 직접 읽지는 못함) |
 | `goal reach` | 그런 상태에 닿는 입력이 실제로 있음 | 기록을 찾아 재생으로 확인 |
 | `scenario` | 정해진 입력의 결과 | 실행 |
 
@@ -165,6 +190,7 @@ scenario start_game for LIFE {
 - system은 하나씩 따로 증명된다. 시작 상태는 "타입 범위와 always/each 규칙을 만족하는 **임의의** 상태"다. 실제로는 불가능한 상태가 반례로 나오면 그것을 막는 always 규칙을 더한다.
 - 함께 바뀌어야 하는 값(hp와 mode)은 같은 system에서 바꾼다.
 - 반복은 불변식을 자동으로 찾는다: always/step/each 규칙, 값이 늘기만/줄기만 함. 그보다 복잡하면 `keep` 을 적는다.
-- array의 내용은 범위만 안다(방금 쓴 칸은 안다). data와 map의 내용은 정확히 안다.
-- `any(...)` 의 결과와 풀 원소들 사이의 관계는 추적하지 않는다.
+- array와 풀 전체에 대한 사실은 모아 세기로 적는다: `always gems == count(i in 0 to 299: taken[i])`, `always all(i in 0 to 9: a[i] <= limit)`, `always any(f in foes: f.boss) implies mode == Mode.Boss`. 칸 하나, 원소 하나가 바뀔 때마다 증명기가 그 값을 따라간다. 규칙으로 적지 않은 관계는 다음 system에서 잊는다.
+- 규칙의 모아 세기는 본문이 **도는 자리 하나와 전역 값**만 읽어야 한다. `a[i]` 는 되고 `a[i + 1]`(이웃끼리의 비교, 정렬)은 E030이다. 그런 성질은 scenario로 확인한다.
+- data와 map의 내용은 정확히 안다. 풀의 두 원소 사이의 관계("서로 겹치지 않는다")는 규칙으로 적을 수 없다.
 - 변수끼리의 곱은 어림한다. 상수를 곱하거나 나누는 것은 정확하다.

@@ -27,6 +27,10 @@ state {
   clock: int[0 to 239] = 0          // 배경 움직임
 }
 
+save {
+  best: int[0 to GOAL] = 0          // 최고 점수. 게임을 꺼도 남는다
+}
+
 pool bullets[8] {
   x: int[0 to WIDTH]
   y: int[-8 to HEIGHT]
@@ -93,6 +97,14 @@ sound boom { freq: 300, slide: -240, ms: 220, volume: 45, noise: 80 }
 sound hurt { freq: 160, slide: -90, ms: 350, volume: 60, noise: 30 }
 sound cheer { freq: 523, slide: 520, ms: 500, volume: 40 }
 
+music night {
+  tempo: 100
+  volume: 20
+  pulse:    "A4 - . E4 | A4 - C5 - | B4 - . G4 | E4 - - . | F4 - . C4 | F4 - A4 - | G4 - . D4 | E4 - - ."
+  triangle: "A2 - - - | A2 - E3 - | G2 - - - | G2 - B2 - | F2 - - - | F2 - C3 - | G2 - - - | E2 - G2 -"
+  drum:     "k . h . | s . h . | k . h k | s . h ."
+}
+
 action new_game() {
   mode = Mode.Play
   hp = MAX_HP
@@ -119,6 +131,10 @@ system menus when mode != Mode.Play and pressed(Key.Start)
   writes mode, hp, score, ship_x, reload, blink, wait, bullets, rocks, sparks
 {
   do new_game()
+}
+
+system band {
+  if mode == Mode.Play { play night } else { stop music }
 }
 
 system tick_clock writes clock {
@@ -176,19 +192,23 @@ system fall when mode == Mode.Play writes rocks, hp, mode, blink {
   if hp == 0 { mode = Mode.Over }
 }
 
-system hit_rocks when mode == Mode.Play writes bullets, rocks, sparks, score, mode, random {
+system hit_rocks when mode == Mode.Play writes bullets, rocks, sparks, score, best, mode, random {
   for r in rocks {
     for b in bullets {
       if r.alive and overlap(b.x, b.y, 2, 6, r.x, r.y, 16, 15) {
         kill b
         kill r
         score = min(score + (if r.big then 20 else 10), GOAL)
+        best = max(best, score)
         do burst(r.x + 8, r.y)
         play boom
       }
     }
   }
-  if score >= GOAL { mode = Mode.Win }
+  if score >= GOAL {
+    mode = Mode.Win
+    play cheer
+  }
 }
 
 system move_sparks writes sparks {
@@ -205,6 +225,7 @@ system move_sparks writes sparks {
 
 tick {
   menus
+  band
   tick_clock
   move_ship
   shoot_bullets
@@ -235,7 +256,8 @@ draw {
   match mode {
     Mode.Title => {
       centered(70, #yellow, "별지기", 3)
-      centered(130, #white, "← → 이동   Z 발사")
+      centered(125, #white, "← → 이동   Z 발사")
+      centered(142, #gray, "최고 점수 {best}")
       if clock / 30 % 2 == 0 { centered(160, #cyan, "Enter 를 누르세요") }
     }
     Mode.Play => {
@@ -248,7 +270,7 @@ draw {
     }
     Mode.Over => {
       centered(80, #red, "게임 오버", 2)
-      centered(112, #gray, "점수 {score}")
+      centered(112, #gray, "점수 {score}   최고 {best}")
       centered(135, #white, "Enter 로 다시 시작")
     }
   }

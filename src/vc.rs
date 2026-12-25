@@ -2255,11 +2255,17 @@ impl<'a> Vc<'a> {
         let bs: Vec<(F, &'a Vec<St>)> = match b.last().map(|s| &s.k) {
             Some(S::If(c, x, y)) => {
                 self.block(w, &b[..b.len() - 1]);
+                if self.halted {
+                    return; // 앞에서 멈췄으면 조건이 읽을 이름이 아직 없을 수 있다
+                }
                 let c = self.bool(w, c);
                 vec![(c.clone(), x), (not(&c), y)]
             }
             Some(S::Match(e, arms)) => {
                 self.block(w, &b[..b.len() - 1]);
+                if self.halted {
+                    return; // 앞에서 멈췄으면 조건이 읽을 이름이 아직 없을 수 있다
+                }
                 let x = self.int(w, e);
                 arms.iter().map(|(vs, b)| (or(vs.iter().map(|v| eq(&x, &con(*v as i128))).collect()), b)).collect()
             }

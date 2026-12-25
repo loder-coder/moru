@@ -523,7 +523,7 @@ pub fn fuzz(p: &Program, c: &Code, runs: u64, ticks: u32, seen: &mut [bool]) -> 
                     let mut f = found.lock().unwrap();
                     let same = |x: &Found| x.v.code == v.code && x.v.loc == v.loc && x.v.rule == v.rule;
                     match f.iter_mut().find(|x| same(x)) {
-                        Some(x) if x.trace.len() > t.len() => *x = Found { v, trace: t },
+                        Some(x) if (x.trace.len(), x.trace.seed) > (t.len(), t.seed) => *x = Found { v, trace: t },
                         Some(_) => {}
                         None => f.push(Found { v, trace: t }),
                     }
@@ -531,7 +531,10 @@ pub fn fuzz(p: &Program, c: &Code, runs: u64, ticks: u32, seen: &mut [bool]) -> 
             });
         }
     });
-    (found.into_inner().unwrap(), total.into_inner())
+    // 스레드가 끝난 순서와 상관없이 같은 결과를 낸다
+    let mut found = found.into_inner().unwrap();
+    found.sort_by(|a, b| (a.v.loc, &a.v.code, &a.v.rule).cmp(&(b.v.loc, &b.v.code, &b.v.rule)));
+    (found, total.into_inner())
 }
 
 /// 두 위치가 같은 곳인가 (정적 의무와 실행 위반을 잇는다)

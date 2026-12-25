@@ -11,6 +11,17 @@ goal can_win for WIN: reach mode == Mode.Win within 14400 toward score
 intent SCORE "점수는 새 게임을 시작할 때 말고는 줄지 않는다"
 rule score_never_drops for SCORE: step score >= old(score) or (old(mode) != Mode.Play and mode == Mode.Play)
 
+intent BEST "최고 점수는 줄지 않고, 게임을 껐다 켜도 남는다"
+rule best_never_drops for BEST: step best >= old(best)
+rule best_is_best for BEST: always best >= score
+scenario best_is_kept for BEST {
+  press Key.Start
+  hold Key.A for 600
+  expect best > 0
+  restart
+  expect best > 0 and score == 0
+}
+
 intent HIT "운석을 맞히면 그 운석과 총알이 사라지고, 그때만 점수가 오른다"
 rule score_costs_a_rock for HIT: step score > old(score) implies count(rocks) < old(count(rocks)) and count(bullets) < old(count(bullets))
 

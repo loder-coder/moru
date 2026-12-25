@@ -10,6 +10,7 @@ intent GEMS_KEPT "주운 보석은 새로 시작하기 전까지 사라지지 �
 rule gems_never_drop for GEMS_KEPT: step gems >= old(gems) or (old(mode) != Mode.Play and mode == Mode.Play)
 
 intent ONCE "보석 하나는 한 번만 센다"
+rule gems_are_taken_cells for ONCE: always gems == count(i in 0 to 299: taken[i])
 scenario one_gem_counts_once for ONCE {
   press Key.Start
   hold Key.Right for 16

@@ -502,6 +502,45 @@ mod audio {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::ir::{Beat, Voice};
+
+        #[link(name = "winmm")]
+        extern "system" {
+            fn waveOutGetPosition(h: isize, t: *mut [u32; 3], size: u32) -> u32;
+        }
+
+        /// 음량 0인 음악을 실제 장치에 걸어, 한 바퀴가 끝난 뒤에도 이어지는지 본다
+        #[test]
+        fn music_keeps_looping_on_the_real_device() {
+            // 16분음표 넷: 0.2초
+            let song = |n| MusicD { name: "m".into(), tempo: 300, volume: 0, voices: vec![(Voice::Square, vec![Beat::Note(n); 4])] };
+            let mut a = Audio::new(&[], &[song(60), song(64)]);
+            if a.band.is_none() {
+                return; // 소리 장치가 없는 컴퓨터
+            }
+            let played = |a: &Audio| {
+                let mut t = [2u32, 0, 0]; // TIME_SAMPLES
+                assert_eq!(unsafe { waveOutGetPosition(a.band.as_ref().unwrap().h, &mut t, 12) }, 0);
+                (t[0], t[1])
+            };
+            let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            a.tune(Some(0));
+            wait(900);
+            a.tune(Some(0)); // 같은 음악이면 처음부터 다시 틀지 않는다
+            let (kind, n) = played(&a);
+            let one = a.songs[0].len() as u32;
+            assert!(kind == 2 && n > 2 * one, "{n} / {one}");
+            a.tune(Some(1));
+            wait(100);
+            assert!(played(&a).1 < n);
+            a.tune(None);
+            assert_eq!(played(&a).1, 0);
+        }
+    }
 }
 
 #[cfg(not(windows))]

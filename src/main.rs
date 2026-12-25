@@ -28,11 +28,11 @@ use std::process::exit;
 const USAGE: &str = "\
 moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
 
-  moru new <폴더>              새 프로젝트 (AI용 안내 포함)
+  moru new <폴더>              새 프로젝트 (AI용 안내와 git 저장소 포함)
   moru check [폴더]            전체 검수. 결과는 proof/ 에 남는다
         --fast                 증명과 시나리오만 (고치는 동안)
         --json                 AI용 JSON 출력
-  moru run [폴더]              창에서 플레이
+  moru run [폴더]              창에서 플레이 (키보드, 마우스, 게임패드)
         --replay <goal>        목표 증거 영상을 재생한 뒤 이어서 플레이
   moru build [폴더] [-o x.exe] 배포용 실행 파일 (검수 통과 + 명세 승인 필요)
   moru contract [폴더]         사람이 읽을 계약만 보기
@@ -172,6 +172,9 @@ fn new(a: &Args) {
         ("src/game.moru", include_str!("../template/src/game.moru")),
         ("spec/spec.moru", include_str!("../template/spec/spec.moru")),
         ("AGENTS.md", include_str!("../template/AGENTS.md")),
+        ("CLAUDE.md", include_str!("../template/CLAUDE.md")),
+        (".gitignore", include_str!("../template/gitignore")),
+        (".claude/settings.json", include_str!("../template/.claude/settings.json")),
         (".claude/skills/moru/SKILL.md", include_str!("../skill/SKILL.md")),
         (".claude/skills/moru/LANGUAGE.md", include_str!("../docs/LANGUAGE.md")),
     ];
@@ -180,7 +183,10 @@ fn new(a: &Args) {
         let done = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, text));
         done.unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
     }
-    println!("{name} 을(를) 만들었습니다.\n  moru check {name}\n  moru run {name}");
+    // 승인된 명세가 언제 어떻게 바뀌었는지 남도록 저장소로 시작한다. git이 없거나 이미 저장소 안이면 그대로 둔다
+    let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(dir).output().is_ok_and(|o| o.status.success());
+    let repo = !git(&["rev-parse", "--is-inside-work-tree"]) && git(&["init", "-q"]);
+    println!("{name} 을(를) 만들었습니다{}.\n  moru check {name}\n  moru run {name}", if repo { " (git 저장소 포함)" } else { "" });
 }
 
 fn accept(a: &Args) {
