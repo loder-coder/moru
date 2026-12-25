@@ -1,0 +1,123 @@
+// 벽돌 깨기. 공의 위치와 속도는 1/16 픽셀.
+
+game "벽돌 깨기" { screen 240 200  scale 3  fps 60 }
+
+const UNIT = 16
+const COLS = 8
+const ROWS = 5
+const BRICKS = COLS * ROWS
+const BRICK_W = 30
+const BRICK_H = 10
+const TOP = 24
+const PADDLE_W = 40
+const PADDLE_Y = 184
+const BALL = 5
+
+enum Mode { Title, Play, Win, Over }
+
+state {
+  mode: Mode = Mode.Title
+  paddle: int[0 to 240 - PADDLE_W] = 100
+  x: int[0 to (240 - BALL) * UNIT] = 118 * UNIT
+  y: int[0 to 200 * UNIT] = 170 * UNIT
+  vx: int[-40 to 40] = 14
+  vy: int[-32 to 32] = -28
+  lives: int[0 to 3] = 3
+  left: int[0 to BRICKS] = BRICKS
+  score: int[0 to BRICKS] = 0
+}
+
+array broken[BRICKS]: bool = false
+data tint[ROWS]: int[0 to 4] = [0, 1, 2, 3, 4]
+
+sound tap { freq: 440, ms: 40, volume: 20 }
+sound crack { freq: 880, slide: -300, ms: 70, volume: 25, noise: 20 }
+sound miss { freq: 200, slide: -120, ms: 350, volume: 40 }
+
+action serve() {
+  x = 118 * UNIT
+  y = 170 * UNIT
+  vx = 14
+  vy = -28
+}
+
+system follow writes paddle {
+  paddle = clamp(mouse_x - PADDLE_W / 2, 0, 240 - PADDLE_W)
+}
+
+system menus when mode != Mode.Play and pressed(Key.Click)
+  writes mode, x, y, vx, vy, lives, left, score, broken
+{
+  mode = Mode.Play
+  lives = 3
+  left = BRICKS
+  score = 0
+  fill broken = false
+  do serve()
+}
+
+system fly when mode == Mode.Play writes x, y, vx, vy, lives, mode {
+  let nx = x + vx
+  if nx < 0 or nx > (240 - BALL) * UNIT { vx = -vx  play tap } else { x = nx }
+  let ny = y + vy
+  if ny < 0 {
+    vy = -vy
+    play tap
+  } else if ny > 195 * UNIT {
+    lives -= 1
+    play miss
+    do serve()
+    if lives == 0 { mode = Mode.Over }
+  } else {
+    y = ny
+  }
+}
+
+system bounce when mode == Mode.Play and vy > 0 writes vx, vy {
+  if overlap(x / UNIT, y / UNIT, BALL, BALL, paddle, PADDLE_Y, PADDLE_W, 6) {
+    vy = -28
+    vx = clamp((x / UNIT + BALL / 2 - paddle - PADDLE_W / 2) * 2, -40, 40)
+    play tap
+  }
+}
+
+system smash when mode == Mode.Play writes broken, left, score, vy, mode {
+  let row = (y / UNIT - TOP) / BRICK_H
+  let col = (x / UNIT + BALL / 2) / BRICK_W
+  if row >= 0 and row < ROWS and col < COLS {
+    let i = row * COLS + col
+    if not broken[i] {
+      broken[i] = true
+      left -= 1
+      score += 1
+      vy = -vy
+      play crack
+      if left == 0 { mode = Mode.Win }
+    }
+  }
+}
+
+tick { follow menus fly bounce smash }
+
+draw {
+  background(#ink)
+  for r in 0 to ROWS - 1 {
+    for c in 0 to COLS - 1 {
+      if not broken[r * COLS + c] {
+        let t = tint[r]
+        rect(c * BRICK_W + 1, TOP + r * BRICK_H + 1, BRICK_W - 2, BRICK_H - 2,
+          if t == 0 then #red else if t == 1 then #orange else if t == 2 then #yellow else if t == 3 then #lime else #sky)
+      }
+    }
+  }
+  rect(paddle, PADDLE_Y, PADDLE_W, 5, #white)
+  rect(x / UNIT, y / UNIT, BALL, BALL, #cyan)
+  text(4, 4, #white, "{score} / {BRICKS}")
+  for i in 1 to lives { circle(240 - i * 12, 10, 3, #red) }
+  match mode {
+    Mode.Title => { centered(110, #yellow, "벽돌 깨기", 2)  centered(140, #white, "클릭해서 시작") }
+    Mode.Play => { }
+    Mode.Win => { centered(110, #lime, "모두 깼다!", 2)  centered(140, #white, "클릭해서 다시") }
+    Mode.Over => { centered(110, #red, "끝", 2)  centered(140, #white, "클릭해서 다시") }
+  }
+}

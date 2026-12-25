@@ -1,0 +1,33 @@
+intent PADDLE "막대는 마우스를 따라오고 화면 밖으로 나가지 않는다"
+scenario paddle_follows for PADDLE {
+  mouse (100, 100)
+  wait 1
+  expect paddle == 100 - PADDLE_W / 2
+  mouse (0, 100)
+  wait 1
+  expect paddle == 0
+  mouse (239, 100)
+  wait 1
+  expect paddle == 240 - PADDLE_W
+}
+
+intent SCORE "벽돌 하나에 1점이고, 한 번에 하나만 깨진다"
+rule one_at_a_time for SCORE: step left >= old(left) - 1 or old(mode) != Mode.Play
+rule score_is_broken_bricks for SCORE: always score == BRICKS - left
+
+intent WIN "벽돌을 모두 깨면 이긴다"
+rule empty_wins for WIN: always left == 0 implies mode == Mode.Win
+goal can_win for WIN: reach mode == Mode.Win within 14400 toward score
+
+intent LIVES "공을 놓치면 목숨이 하나 줄고, 0이 되면 끝난다"
+rule no_lives_is_over for LIVES: always lives == 0 implies mode == Mode.Over
+rule lose_one for LIVES: step lives >= old(lives) - 1
+scenario missing_costs_life for LIVES {
+  mouse (0, 100)
+  press Key.Click
+  expect mode == Mode.Play and lives == 3
+  wait 300
+  expect lives < 3
+}
+
+intent FUN "공 속도와 반사 각도가 손맛이 있다" manual

@@ -1,0 +1,1030 @@
+//! 구문: 글자 → 토큰 → AST. 줄바꿈과 들여쓰기는 의미가 없다.
+
+use crate::diag::{Diag, Loc};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tok {
+    Id(String),
+    Int(i64),
+    Str(String),
+    Char(char),
+    Color(String),
+    P(&'static str),
+    Eof,
+}
+
+const PUNCT: &[&str] = &[
+    "->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "{", "}", "(", ")", "[", "]", "<", ">", "=", "+", "-", "*", "/",
+    "%", ",", ":", ".",
+];
+
+pub fn lex(file: u16, src: &str) -> Result<Vec<(Tok, Loc)>, Diag> {
+    let cs: Vec<char> = src.chars().collect();
+    let (mut i, mut line, mut col) = (0, 1u32, 1u32);
+    let mut out = vec![];
+    'outer: while i < cs.len() {
+        let c = cs[i];
+        let loc = Loc { file, line, col };
+        if c == '\n' {
+            i += 1;
+            line += 1;
+            col = 1;
+            continue;
+        }
+        if c.is_whitespace() || c == '\u{feff}' {
+            i += 1;
+            col += 1;
+            continue;
+        }
+        if c == '/' && cs.get(i + 1) == Some(&'/') {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        let tok = if c.is_ascii_digit() {
+            while i < cs.len() && (cs[i].is_ascii_alphanumeric() || cs[i] == '_') {
+                i += 1;
+            }
+            let s: String = cs[start..i].iter().filter(|c| **c != '_').collect();
+            match s.parse::<i64>() {
+                Ok(n) if n <= 1 << 40 => Tok::Int(n),
+                _ => {
+                    return Err(Diag::new("E001", loc, format!("숫자 `{s}` 를 읽을 수 없음"))
+                        .hint("수는 10진 정수뿐이다. 소수가 필요하면 단위를 잘게 쪼갠다 (예: 1/16 픽셀 단위)."))
+                }
+            }
+        } else if c.is_alphabetic() || c == '_' {
+            while i < cs.len() && (cs[i].is_alphanumeric() || cs[i] == '_') {
+                i += 1;
+            }
+            Tok::Id(cs[start..i].iter().collect())
+        } else if c == '#' {
+            i += 1;
+            while i < cs.len() && cs[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            Tok::Color(cs[start + 1..i].iter().collect())
+        } else if c == '"' {
+            i += 1;
+            let mut s = String::new();
+            loop {
+                match cs.get(i) {
+                    None | Some('\n') => return Err(Diag::new("E001", loc, "문자열이 닫히지 않음")),
+                    Some('"') => break,
+                    Some('\\') => {
+                        i += 1;
+                        s.push(match cs.get(i) {
+                            Some('n') => '\n',
+                            Some(c @ ('"' | '\\')) => *c,
+                            _ => return Err(Diag::new("E001", loc, "알 수 없는 이스케이프 (\\n \\\" \\\\ 만 가능)")),
+                        });
+                    }
+                    Some(c) => s.push(*c),
+                }
+                i += 1;
+            }
+            i += 1;
+            Tok::Str(s)
+        } else if c == '\'' {
+            if i + 2 < cs.len() && cs[i + 2] == '\'' {
+                i += 3;
+                Tok::Char(cs[start + 1])
+            } else {
+                return Err(Diag::new("E001", loc, "글자는 '#' 처럼 한 글자"));
+            }
+        } else {
+            for p in PUNCT {
+                let n = p.len();
+                if i + n <= cs.len() && cs[i..i + n].iter().copied().eq(p.chars()) {
+                    i += n;
+                    col += n as u32;
+                    out.push((Tok::P(p), loc));
+                    continue 'outer;
+                }
+            }
+            let hint = match c {
+                '&' => "and 를 쓴다",
+                '|' => "or 를 쓴다",
+                '!' => "not 을 쓴다",
+                ';' => "문장 끝에 ; 를 쓰지 않는다",
+                _ => "",
+            };
+            return Err(Diag::new("E001", loc, format!("모르는 글자 `{c}`")).hint(hint));
+        };
+        col += (i - start) as u32;
+        out.push((tok, loc));
+    }
+    out.push((Tok::Eof, Loc { file, line, col }));
+    Ok(out)
+}
+
+// ───────────────────────── AST ─────────────────────────
+
+#[derive(Clone, Debug)]
+pub struct Ex {
+    pub k: X,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug)]
+pub enum X {
+    Int(i64),
+    Bool(bool),
+    Color(String),
+    Name(String),
+    Field(String, String),
+    Index(String, Vec<Ex>),
+    Call(String, Vec<Ex>),
+    Bin(&'static str, Box<Ex>, Box<Ex>),
+    Not(Box<Ex>),
+    Neg(Box<Ex>),
+    If(Box<Ex>, Box<Ex>, Box<Ex>),
+    Rand(Box<Ex>, Box<Ex>),
+    Any(String, String, Box<Ex>),
+    Old(Box<Ex>),
+}
+
+#[derive(Clone, Debug)]
+pub enum TyX {
+    Int(Ex, Ex),
+    Name(String, Loc),
+}
+
+#[derive(Clone, Debug)]
+pub struct Stm {
+    pub k: SX,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug)]
+pub enum SX {
+    Let(String, Ex),
+    Var(String, TyX, Ex),
+    /// 대상, 연산("=" "+=" "-="), 값
+    Set(Ex, &'static str, Ex),
+    Fill(String, Ex),
+    If(Ex, Vec<Stm>, Vec<Stm>),
+    Match(Ex, Vec<(Vec<Ex>, Vec<Stm>)>),
+    ForPool(String, String, Vec<Ex>, Vec<Stm>),
+    ForRange(String, Ex, Ex, Vec<Ex>, Vec<Stm>),
+    Spawn(String, Vec<(String, Ex)>, Vec<Stm>),
+    Kill(String),
+    Clear(String),
+    Assert(Ex),
+    Assume(Ex, String),
+    Do(String, Vec<Ex>),
+    Play(String),
+    Draw(String, Vec<Arg>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Arg {
+    E(Ex),
+    S(String, Loc),
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: String,
+    pub ty: TyX,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug)]
+pub enum Step {
+    Seed(i64),
+    Press(Vec<Ex>),
+    Hold(Vec<Ex>, Ex),
+    Mouse(Ex, Ex),
+    Wait(Ex),
+    Expect(Ex),
+}
+
+#[derive(Clone, Debug)]
+pub enum RuleX {
+    Always(Ex),
+    Step(Ex),
+    Each(String, String, Ex),
+}
+
+pub type Names = Vec<(String, Loc)>;
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Game { title: String, w: i64, h: i64, scale: i64, fps: i64 },
+    Const(String, Ex),
+    Enum(String, Names),
+    State(Vec<(Param, Ex)>),
+    Pool(String, Ex, Vec<Param>),
+    /// 이름, 길이, 원소 타입, 초깃값, 상수인가
+    Array(String, Ex, TyX, Vec<Ex>, bool),
+    Map(String, Names),
+    Palette(Vec<(char, String, Loc)>),
+    Sprite(String, Names),
+    Sound(String, Vec<(String, Ex)>),
+    Fn { name: String, params: Vec<Param>, ret: TyX, requires: Vec<Ex>, ensures: Vec<Ex>, body: Ex, text: String },
+    Action { name: String, params: Vec<Param>, requires: Vec<Ex>, body: Vec<Stm> },
+    System { name: String, when: Option<Ex>, writes: Names, body: Vec<Stm> },
+    Start(Vec<Stm>),
+    Draw(Vec<Stm>),
+    Tick(Names),
+    // spec/
+    Intent { id: String, text: String, manual: bool },
+    Rule { name: String, intents: Names, rule: RuleX, text: String },
+    Goal { name: String, intents: Names, reach: Ex, within: Ex, toward: Option<Ex>, text: String },
+    Scenario { name: String, intents: Names, steps: Vec<(Step, Loc)>, text: String },
+}
+
+pub struct Parser {
+    t: Vec<(Tok, Loc)>,
+    i: usize,
+}
+
+type P<T> = Result<T, Diag>;
+
+const RESERVED: &[&str] = &[
+    "game", "const", "enum", "state", "pool", "array", "data", "map", "palette", "sprite", "sound", "fn", "action",
+    "system", "start", "draw", "tick", "intent", "rule", "goal", "scenario", "let", "var", "if", "then", "else",
+    "match", "for", "in", "to", "keep", "spawn", "kill", "clear", "fill", "assert", "assume", "do", "play", "and",
+    "or", "not", "implies", "true", "false", "rand", "any", "old", "when", "writes", "int", "bool",
+];
+
+const CMP: [&str; 6] = ["==", "!=", "<=", ">=", "<", ">"];
+const DRAW: [&str; 8] = ["background", "rect", "circle", "line", "image", "text", "centered", "frame"];
+
+impl Parser {
+    pub fn new(t: Vec<(Tok, Loc)>) -> Parser {
+        Parser { t, i: 0 }
+    }
+    fn peek(&self) -> &Tok {
+        &self.t[self.i].0
+    }
+    fn loc(&self) -> Loc {
+        self.t[self.i].1
+    }
+    fn next(&mut self) -> Tok {
+        let t = self.t[self.i].0.clone();
+        if self.i + 1 < self.t.len() {
+            self.i += 1;
+        }
+        t
+    }
+    fn is(&self, p: &str) -> bool {
+        matches!(self.peek(), Tok::P(q) if *q == p)
+    }
+    fn kw(&self, k: &str) -> bool {
+        matches!(self.peek(), Tok::Id(q) if q == k)
+    }
+    fn eat(&mut self, p: &str) -> bool {
+        let y = self.is(p) || self.kw(p);
+        if y {
+            self.next();
+        }
+        y
+    }
+    fn shown(&self) -> String {
+        match self.peek() {
+            Tok::Id(s) => s.clone(),
+            Tok::Int(n) => n.to_string(),
+            Tok::Str(s) => format!("\"{s}\""),
+            Tok::Char(c) => format!("'{c}'"),
+            Tok::Color(c) => format!("#{c}"),
+            Tok::P(p) => p.to_string(),
+            Tok::Eof => "파일 끝".into(),
+        }
+    }
+    fn fail<T>(&self, want: &str) -> P<T> {
+        Err(Diag::new("E002", self.loc(), format!("{want} 이(가) 와야 하는데 `{}` 이(가) 있음", self.shown())))
+    }
+    fn want(&mut self, p: &str) -> P<()> {
+        if self.eat(p) {
+            Ok(())
+        } else {
+            self.fail(&format!("`{p}`"))
+        }
+    }
+    fn name(&mut self) -> P<String> {
+        match self.peek().clone() {
+            Tok::Id(s) if RESERVED.contains(&s.as_str()) => {
+                Err(Diag::new("E002", self.loc(), format!("`{s}` 은(는) 예약어라서 이름으로 쓸 수 없음")))
+            }
+            Tok::Id(s) => {
+                self.next();
+                Ok(s)
+            }
+            _ => self.fail("이름"),
+        }
+    }
+    fn int(&mut self) -> P<i64> {
+        let neg = self.eat("-");
+        match self.peek().clone() {
+            Tok::Int(n) => {
+                self.next();
+                Ok(if neg { -n } else { n })
+            }
+            _ => self.fail("정수"),
+        }
+    }
+    fn string(&mut self) -> P<String> {
+        match self.peek().clone() {
+            Tok::Str(s) => {
+                self.next();
+                Ok(s)
+            }
+            _ => self.fail("문자열"),
+        }
+    }
+    fn rows(&mut self) -> P<Names> {
+        self.want("{")?;
+        let mut v = vec![];
+        while !self.eat("}") {
+            let l = self.loc();
+            v.push((self.string()?, l));
+            self.eat(",");
+        }
+        Ok(v)
+    }
+
+    // ── 식 ──
+    pub fn expr(&mut self) -> P<Ex> {
+        let loc = self.loc();
+        if self.eat("if") {
+            let c = self.expr()?;
+            self.want("then")?;
+            let a = self.expr()?;
+            self.want("else")?;
+            let b = self.expr()?;
+            return Ok(Ex { k: X::If(c.into(), a.into(), b.into()), loc });
+        }
+        let a = self.or()?;
+        if self.eat("implies") {
+            let b = self.expr()?;
+            return Ok(Ex { k: X::Bin("implies", a.into(), b.into()), loc });
+        }
+        Ok(a)
+    }
+    fn or(&mut self) -> P<Ex> {
+        let mut a = self.and()?;
+        while self.kw("or") {
+            let loc = self.loc();
+            self.next();
+            a = Ex { k: X::Bin("or", a.into(), self.and()?.into()), loc };
+        }
+        Ok(a)
+    }
+    fn and(&mut self) -> P<Ex> {
+        let mut a = self.not()?;
+        while self.kw("and") {
+            let loc = self.loc();
+            self.next();
+            a = Ex { k: X::Bin("and", a.into(), self.not()?.into()), loc };
+        }
+        Ok(a)
+    }
+    fn not(&mut self) -> P<Ex> {
+        let loc = self.loc();
+        if self.eat("not") {
+            return Ok(Ex { k: X::Not(self.not()?.into()), loc });
+        }
+        let a = self.sum()?;
+        for op in CMP {
+            if self.is(op) {
+                let loc = self.loc();
+                self.next();
+                let b = self.sum()?;
+                if CMP.iter().any(|op| self.is(op)) {
+                    return Err(Diag::new("E002", self.loc(), "비교는 이어 쓸 수 없음").hint("a <= b and b <= c 로 쓴다"));
+                }
+                return Ok(Ex { k: X::Bin(op, a.into(), b.into()), loc });
+            }
+        }
+        Ok(a)
+    }
+    fn sum(&mut self) -> P<Ex> {
+        let mut a = self.product()?;
+        loop {
+            let loc = self.loc();
+            let op = match self.peek() {
+                Tok::P(p @ ("+" | "-")) => *p,
+                _ => return Ok(a),
+            };
+            self.next();
+            a = Ex { k: X::Bin(op, a.into(), self.product()?.into()), loc };
+        }
+    }
+    fn product(&mut self) -> P<Ex> {
+        let mut a = self.unary()?;
+        loop {
+            let loc = self.loc();
+            let op = match self.peek() {
+                Tok::P(p @ ("*" | "/" | "%")) => *p,
+                _ => return Ok(a),
+            };
+            self.next();
+            a = Ex { k: X::Bin(op, a.into(), self.unary()?.into()), loc };
+        }
+    }
+    fn unary(&mut self) -> P<Ex> {
+        let loc = self.loc();
+        if self.eat("-") {
+            let e = self.unary()?;
+            return Ok(Ex { k: if let X::Int(n) = e.k { X::Int(-n) } else { X::Neg(e.into()) }, loc });
+        }
+        self.atom()
+    }
+    fn args(&mut self, close: &str) -> P<Vec<Ex>> {
+        let mut v = vec![];
+        while !self.eat(close) {
+            v.push(self.expr()?);
+            if !self.is(close) {
+                self.want(",")?;
+            }
+        }
+        Ok(v)
+    }
+    fn atom(&mut self) -> P<Ex> {
+        let loc = self.loc();
+        let k = match self.peek().clone() {
+            Tok::Int(n) => {
+                self.next();
+                X::Int(n)
+            }
+            Tok::P("-") => return self.unary(),
+            Tok::Char(c) => {
+                self.next();
+                X::Int(c as i64)
+            }
+            Tok::Color(c) => {
+                self.next();
+                X::Color(c)
+            }
+            Tok::P("(") => {
+                self.next();
+                let e = self.expr()?;
+                self.want(")")?;
+                return Ok(e);
+            }
+            Tok::Id(s) => match s.as_str() {
+                "true" | "false" => {
+                    self.next();
+                    X::Bool(s == "true")
+                }
+                "rand" => {
+                    self.next();
+                    self.want("(")?;
+                    let a = self.expr()?;
+                    self.want("to")?;
+                    let b = self.expr()?;
+                    self.want(")")?;
+                    X::Rand(a.into(), b.into())
+                }
+                "old" => {
+                    self.next();
+                    self.want("(")?;
+                    let a = self.expr()?;
+                    self.want(")")?;
+                    X::Old(a.into())
+                }
+                "any" => {
+                    self.next();
+                    self.want("(")?;
+                    let v = self.name()?;
+                    self.want("in")?;
+                    let p = self.name()?;
+                    self.want(":")?;
+                    let e = self.expr()?;
+                    self.want(")")?;
+                    X::Any(v, p, e.into())
+                }
+                _ => {
+                    let n = self.name()?;
+                    if self.eat("(") {
+                        X::Call(n, self.args(")")?)
+                    } else if self.eat("[") {
+                        X::Index(n, self.args("]")?)
+                    } else if self.eat(".") {
+                        match self.next() {
+                            Tok::Id(f) => X::Field(n, f),
+                            _ => return self.fail("필드 이름"),
+                        }
+                    } else {
+                        X::Name(n)
+                    }
+                }
+            },
+            _ => return self.fail("식"),
+        };
+        Ok(Ex { k, loc })
+    }
+
+    fn ty(&mut self) -> P<TyX> {
+        let loc = self.loc();
+        if self.eat("int") {
+            if !self.is("[") {
+                return Err(Diag::new("E003", loc, "int 에는 범위가 필요함")
+                    .hint("int[0 to 100] 처럼 최솟값과 최댓값(둘 다 포함)을 쓴다"));
+            }
+            self.want("[")?;
+            let a = self.expr()?;
+            self.want("to")?;
+            let b = self.expr()?;
+            self.want("]")?;
+            return Ok(TyX::Int(a, b));
+        }
+        if self.eat("bool") {
+            return Ok(TyX::Name("bool".into(), loc));
+        }
+        Ok(TyX::Name(self.name()?, loc))
+    }
+    fn param(&mut self) -> P<Param> {
+        let loc = self.loc();
+        let name = self.name()?;
+        self.want(":")?;
+        Ok(Param { name, ty: self.ty()?, loc })
+    }
+    fn params(&mut self) -> P<Vec<Param>> {
+        self.want("(")?;
+        let mut v = vec![];
+        while !self.eat(")") {
+            v.push(self.param()?);
+            if !self.is(")") {
+                self.want(",")?;
+            }
+        }
+        Ok(v)
+    }
+
+    // ── 문장 ──
+    fn block(&mut self) -> P<Vec<Stm>> {
+        self.want("{")?;
+        let mut v = vec![];
+        while !self.eat("}") {
+            v.push(self.stmt()?);
+        }
+        Ok(v)
+    }
+    fn if_rest(&mut self) -> P<SX> {
+        let c = self.expr()?;
+        let a = self.block()?;
+        let mut b = vec![];
+        if self.eat("else") {
+            let loc = self.loc();
+            if self.eat("if") {
+                b.push(Stm { k: self.if_rest()?, loc });
+            } else {
+                b = self.block()?;
+            }
+        }
+        Ok(SX::If(c, a, b))
+    }
+    fn keeps(&mut self) -> P<Vec<Ex>> {
+        let mut v = vec![];
+        while self.eat("keep") {
+            v.push(self.expr()?);
+        }
+        Ok(v)
+    }
+    fn stmt(&mut self) -> P<Stm> {
+        let loc = self.loc();
+        let Tok::Id(word) = self.peek().clone() else { return self.fail("문장") };
+        let k = match word.as_str() {
+            "let" => {
+                self.next();
+                let n = self.name()?;
+                self.want("=")?;
+                SX::Let(n, self.expr()?)
+            }
+            "var" => {
+                self.next();
+                let p = self.param()?;
+                self.want("=")?;
+                SX::Var(p.name, p.ty, self.expr()?)
+            }
+            "if" => {
+                self.next();
+                self.if_rest()?
+            }
+            "match" => {
+                self.next();
+                let e = self.expr()?;
+                self.want("{")?;
+                let mut arms = vec![];
+                while !self.eat("}") {
+                    let mut pats = vec![self.atom()?];
+                    while self.eat(",") {
+                        pats.push(self.atom()?);
+                    }
+                    self.want("=>")?;
+                    arms.push((pats, self.block()?));
+                }
+                SX::Match(e, arms)
+            }
+            "for" => {
+                self.next();
+                let v = self.name()?;
+                self.want("in")?;
+                let a = self.expr()?;
+                if self.eat("to") {
+                    let b = self.expr()?;
+                    let k = self.keeps()?;
+                    SX::ForRange(v, a, b, k, self.block()?)
+                } else if let X::Name(p) = a.k {
+                    let k = self.keeps()?;
+                    SX::ForPool(v, p, k, self.block()?)
+                } else {
+                    return Err(Diag::new("E002", a.loc, "`for x in 풀이름` 또는 `for i in 0 to 9` 만 가능")
+                        .hint("`to` 는 끝 값을 포함한다"));
+                }
+            }
+            "spawn" => {
+                self.next();
+                let p = self.name()?;
+                self.want("{")?;
+                let mut fs = vec![];
+                while !self.eat("}") {
+                    let f = self.name()?;
+                    self.want(":")?;
+                    fs.push((f, self.expr()?));
+                    if !self.is("}") {
+                        self.want(",")?;
+                    }
+                }
+                if !self.eat("else") {
+                    return Err(Diag::new("E004", loc, "spawn 에는 else 가 필요함")
+                        .hint("풀이 가득 찼을 때 할 일을 쓴다. 할 일이 없으면 `else { }`."));
+                }
+                SX::Spawn(p, fs, self.block()?)
+            }
+            "kill" => {
+                self.next();
+                SX::Kill(self.name()?)
+            }
+            "clear" => {
+                self.next();
+                SX::Clear(self.name()?)
+            }
+            "fill" => {
+                self.next();
+                let a = self.name()?;
+                self.want("=")?;
+                SX::Fill(a, self.expr()?)
+            }
+            "assert" => {
+                self.next();
+                SX::Assert(self.expr()?)
+            }
+            "assume" => {
+                self.next();
+                let e = self.expr()?;
+                if !matches!(self.peek(), Tok::Str(_)) {
+                    return Err(Diag::new("E005", loc, "assume 에는 이유가 필요함")
+                        .hint("assume 식 \"왜 참인지\" — 검수 보고서에 그대로 공개된다"));
+                }
+                SX::Assume(e, self.string()?)
+            }
+            "do" => {
+                self.next();
+                let n = self.name()?;
+                self.want("(")?;
+                SX::Do(n, self.args(")")?)
+            }
+            "play" => {
+                self.next();
+                SX::Play(self.name()?)
+            }
+            w if DRAW.contains(&w) && matches!(self.t[self.i + 1].0, Tok::P("(")) => {
+                self.next();
+                self.next();
+                let mut v = vec![];
+                while !self.eat(")") {
+                    let l = self.loc();
+                    v.push(if matches!(self.peek(), Tok::Str(_)) {
+                        Arg::S(self.string()?, l)
+                    } else {
+                        Arg::E(self.expr()?)
+                    });
+                    if !self.is(")") {
+                        self.want(",")?;
+                    }
+                }
+                SX::Draw(word, v)
+            }
+            _ => {
+                let target = self.atom()?;
+                if !matches!(target.k, X::Name(_) | X::Field(..) | X::Index(..)) {
+                    return Err(Diag::new("E002", loc, "문장이 아님").hint("동작 호출은 `do 이름(인자)` 로 쓴다"));
+                }
+                for op in ["=", "+=", "-="] {
+                    if self.is(op) {
+                        self.next();
+                        return Ok(Stm { k: SX::Set(target, op, self.expr()?), loc });
+                    }
+                }
+                return self.fail("`=`, `+=`, `-=`");
+            }
+        };
+        Ok(Stm { k, loc })
+    }
+
+    fn idents(&mut self, close: &str) -> P<Names> {
+        let mut v = vec![];
+        while !self.eat(close) {
+            let l = self.loc();
+            v.push((self.name()?, l));
+            self.eat(",");
+        }
+        Ok(v)
+    }
+    fn list(&mut self) -> P<Names> {
+        let mut v = vec![];
+        loop {
+            let l = self.loc();
+            v.push((self.name()?, l));
+            if !self.eat(",") {
+                return Ok(v);
+            }
+        }
+    }
+    fn covers(&mut self) -> P<Names> {
+        self.want("for")?;
+        self.list()
+    }
+    fn keys(&mut self) -> P<Vec<Ex>> {
+        let mut v = vec![self.atom()?];
+        while self.eat(",") {
+            v.push(self.atom()?);
+        }
+        Ok(v)
+    }
+    /// 보고서와 명세 잠금에 쓰는 정규 문장. 주석과 줄바꿈은 무시하고 띄어쓰기를 고르게 한다.
+    fn canon(&self, from: usize) -> String {
+        const STEPS: [&str; 6] = ["seed", "press", "hold", "wait", "mouse", "expect"];
+        let mut p = Parser { t: self.t[from..self.i].to_vec(), i: 0 };
+        p.t.push((Tok::Eof, self.loc()));
+        let story = matches!(p.peek(), Tok::Id(w) if w == "scenario");
+        let (mut s, mut last) = (String::new(), Tok::Eof);
+        while !matches!(p.peek(), Tok::Eof) {
+            let now = p.peek().clone();
+            let sign = |t: &Tok, set: &[&str]| matches!(t, Tok::P(x) if set.contains(&&x[..]));
+            let named = matches!(&last, Tok::Id(w) if !RESERVED.contains(&w.as_str()) || matches!(w.as_str(), "old" | "any" | "rand"));
+            if story && matches!(&now, Tok::Id(w) if STEPS.contains(&w.as_str())) {
+                s += "\n  ";
+            } else if story && sign(&now, &["}"]) {
+                s += "\n";
+            } else if !(s.is_empty() || sign(&now, &[")", "]", ",", ".", ":"]) || sign(&last, &["(", "[", "."]) || named && sign(&now, &["(", "["])) {
+                s.push(' ');
+            }
+            s += &p.shown();
+            last = now;
+            p.next();
+        }
+        s
+    }
+
+    // ── 항목 ──
+    pub fn file(&mut self, spec: bool) -> P<Vec<(Item, Loc)>> {
+        let mut v = vec![];
+        while !matches!(self.peek(), Tok::Eof) {
+            let loc = self.loc();
+            let from = self.i;
+            let Tok::Id(word) = self.peek().clone() else { return self.fail("선언") };
+            let is_spec = matches!(word.as_str(), "intent" | "rule" | "goal" | "scenario");
+            if RESERVED.contains(&word.as_str()) && is_spec != spec {
+                let dir = if is_spec { "spec/" } else { "src/" };
+                return Err(Diag::new("E006", loc, format!("`{word}` 은(는) {dir} 폴더에 둔다"))
+                    .hint("사람은 spec/ 만 읽고 src/ 는 기계가 검수한다. 둘을 섞을 수 없다."));
+            }
+            self.next();
+            v.push((self.item(&word, loc, from)?, loc));
+        }
+        Ok(v)
+    }
+
+    fn item(&mut self, word: &str, loc: Loc, from: usize) -> P<Item> {
+        Ok(match word {
+            "game" => {
+                let title = self.string()?;
+                let (mut w, mut h, mut scale, mut fps) = (320, 240, 3, 60);
+                self.want("{")?;
+                while !self.eat("}") {
+                    if self.eat("screen") {
+                        w = self.int()?;
+                        h = self.int()?;
+                    } else if self.eat("scale") {
+                        scale = self.int()?;
+                    } else if self.eat("fps") {
+                        fps = self.int()?;
+                    } else {
+                        return self.fail("screen, scale, fps");
+                    }
+                }
+                Item::Game { title, w, h, scale, fps }
+            }
+            "const" => {
+                let n = self.name()?;
+                self.want("=")?;
+                Item::Const(n, self.expr()?)
+            }
+            "enum" => {
+                let n = self.name()?;
+                self.want("{")?;
+                Item::Enum(n, self.idents("}")?)
+            }
+            "state" => {
+                self.want("{")?;
+                let mut fs = vec![];
+                while !self.eat("}") {
+                    let p = self.param()?;
+                    self.want("=")?;
+                    fs.push((p, self.expr()?));
+                }
+                Item::State(fs)
+            }
+            "pool" => {
+                let n = self.name()?;
+                self.want("[")?;
+                let cap = self.expr()?;
+                self.want("]")?;
+                self.want("{")?;
+                let mut fs = vec![];
+                while !self.eat("}") {
+                    fs.push(self.param()?);
+                    self.eat(",");
+                }
+                Item::Pool(n, cap, fs)
+            }
+            "array" | "data" => {
+                let n = self.name()?;
+                self.want("[")?;
+                let len = self.expr()?;
+                self.want("]")?;
+                self.want(":")?;
+                let ty = self.ty()?;
+                self.want("=")?;
+                let init = if self.eat("[") { self.args("]")? } else { vec![self.expr()?] };
+                Item::Array(n, len, ty, init, word == "data")
+            }
+            "map" => Item::Map(self.name()?, self.rows()?),
+            "palette" => {
+                self.want("{")?;
+                let mut v = vec![];
+                while !self.eat("}") {
+                    let l = self.loc();
+                    let n = self.name()?;
+                    self.want(":")?;
+                    let mut cs = n.chars();
+                    let (Some(c), None) = (cs.next(), cs.next()) else {
+                        return Err(Diag::new("E007", l, "팔레트 이름은 소문자 한 글자"));
+                    };
+                    match self.next() {
+                        Tok::Color(s) => v.push((c, s, l)),
+                        _ => return self.fail("색"),
+                    }
+                    self.eat(",");
+                }
+                Item::Palette(v)
+            }
+            "sprite" => Item::Sprite(self.name()?, self.rows()?),
+            "sound" => {
+                let n = self.name()?;
+                self.want("{")?;
+                let mut v = vec![];
+                while !self.eat("}") {
+                    let k = self.name()?;
+                    self.want(":")?;
+                    v.push((k, self.expr()?));
+                    self.eat(",");
+                }
+                Item::Sound(n, v)
+            }
+            "fn" => {
+                let name = self.name()?;
+                let params = self.params()?;
+                self.want("->")?;
+                let ret = self.ty()?;
+                let (mut requires, mut ensures) = (vec![], vec![]);
+                loop {
+                    if self.eat("requires") {
+                        requires.push(self.expr()?);
+                    } else if self.eat("ensures") {
+                        ensures.push(self.expr()?);
+                    } else {
+                        break;
+                    }
+                }
+                self.want("=")?;
+                let body = self.expr()?;
+                Item::Fn { name, params, ret, requires, ensures, body, text: self.canon(from) }
+            }
+            "action" => {
+                let name = self.name()?;
+                let params = self.params()?;
+                let mut requires = vec![];
+                while self.eat("requires") {
+                    requires.push(self.expr()?);
+                }
+                Item::Action { name, params, requires, body: self.block()? }
+            }
+            "system" => {
+                let name = self.name()?;
+                let when = if self.eat("when") { Some(self.expr()?) } else { None };
+                if !self.eat("writes") {
+                    return Err(Diag::new("E008", loc, format!("system {name} 에 writes 가 없음"))
+                        .hint("바꾸는 상태를 모두 적는다: `system 이름 when 조건 writes a, b { ... }`"));
+                }
+                Item::System { name, when, writes: self.list()?, body: self.block()? }
+            }
+            "start" => Item::Start(self.block()?),
+            "draw" => Item::Draw(self.block()?),
+            "tick" => {
+                self.want("{")?;
+                Item::Tick(self.idents("}")?)
+            }
+            "intent" => {
+                let id = self.name()?;
+                let text = self.string()?;
+                Item::Intent { id, text, manual: self.eat("manual") }
+            }
+            "rule" => {
+                let name = self.name()?;
+                let intents = self.covers()?;
+                self.want(":")?;
+                let rule = if self.eat("always") {
+                    RuleX::Always(self.expr()?)
+                } else if self.eat("step") {
+                    RuleX::Step(self.expr()?)
+                } else if self.eat("each") {
+                    let v = self.name()?;
+                    self.want("in")?;
+                    let p = self.name()?;
+                    self.want(":")?;
+                    RuleX::Each(v, p, self.expr()?)
+                } else {
+                    return self.fail("always, step, each");
+                };
+                Item::Rule { name, intents, rule, text: self.canon(from) }
+            }
+            "goal" => {
+                let name = self.name()?;
+                let intents = self.covers()?;
+                self.want(":")?;
+                self.want("reach")?;
+                let reach = self.expr()?;
+                self.want("within")?;
+                let within = self.expr()?;
+                let toward = if self.eat("toward") { Some(self.expr()?) } else { None };
+                Item::Goal { name, intents, reach, within, toward, text: self.canon(from) }
+            }
+            "scenario" => {
+                let name = self.name()?;
+                let intents = self.covers()?;
+                self.want("{")?;
+                let mut steps = vec![];
+                while !self.eat("}") {
+                    let l = self.loc();
+                    let s = if self.eat("seed") {
+                        Step::Seed(self.int()?)
+                    } else if self.eat("press") {
+                        Step::Press(self.keys()?)
+                    } else if self.eat("hold") {
+                        let k = self.keys()?;
+                        self.want("for")?;
+                        Step::Hold(k, self.expr()?)
+                    } else if self.eat("mouse") {
+                        self.want("(")?;
+                        let x = self.expr()?;
+                        self.want(",")?;
+                        let y = self.expr()?;
+                        self.want(")")?;
+                        Step::Mouse(x, y)
+                    } else if self.eat("wait") {
+                        Step::Wait(self.expr()?)
+                    } else if self.eat("expect") {
+                        Step::Expect(self.expr()?)
+                    } else {
+                        return self.fail("seed, press, hold, mouse, wait, expect");
+                    };
+                    steps.push((s, l));
+                }
+                Item::Scenario { name, intents, steps, text: self.canon(from) }
+            }
+            _ => {
+                self.i = from;
+                return self.fail(
+                    "선언(game, const, enum, state, pool, array, data, map, palette, sprite, sound, fn, action, system, start, draw, tick / intent, rule, goal, scenario)",
+                );
+            }
+        })
+    }
+
+    /// 문자열 속 `{식}` 하나를 읽는다.
+    pub fn whole_expr(&mut self) -> P<Ex> {
+        let e = self.expr()?;
+        if !matches!(self.peek(), Tok::Eof) {
+            return self.fail("`}`");
+        }
+        Ok(e)
+    }
+}

@@ -1,0 +1,48 @@
+intent WALLS "주인공은 어떤 경우에도 벽 속에 끼지 않는다"
+rule never_in_wall for WALLS: always fits(x, y)
+
+intent DOOR "보석을 모두 모아야만 문으로 나갈 수 있다"
+rule clear_needs_all_gems for DOOR: always mode == Mode.Clear implies gems == GEMS
+
+goal can_clear for DOOR: reach mode == Mode.Clear within 7200 toward gems
+
+intent GEMS_KEPT "주운 보석은 새로 시작하기 전까지 사라지지 않는다"
+rule gems_never_drop for GEMS_KEPT: step gems >= old(gems) or (old(mode) != Mode.Play and mode == Mode.Play)
+
+intent ONCE "보석 하나는 한 번만 센다"
+scenario one_gem_counts_once for ONCE {
+  press Key.Start
+  hold Key.Right for 16
+  press Key.A
+  wait 10
+  expect gems == 1
+  wait 60
+  expect gems == 1
+  press Key.A
+  wait 60
+  expect gems == 1
+}
+
+intent FRESH "새 게임은 언제나 같은 상태에서 시작한다"
+rule new_game_is_fresh for FRESH: step old(mode) != Mode.Play and mode == Mode.Play
+  implies x == START_X and y == START_Y and vx == 0 and vy == 0 and gems == 0 and ticks == 0
+
+intent NO_AIR_JUMP "공중에서는 점프할 수 없다"
+rule jump_from_ground for NO_AIR_JUMP: step vy < old(vy) implies old(ground) or old(vy) > 0 or old(mode) != Mode.Play
+
+intent JUMP "점프하면 올라갔다가 다시 땅에 선다"
+scenario jump_and_land for JUMP {
+  press Key.Start
+  wait 20
+  expect ground and y / UNIT == FLOOR
+  press Key.A
+  wait 5
+  expect not ground and y / UNIT < FLOOR
+  wait 60
+  expect ground and y / UNIT == FLOOR
+}
+
+intent REACH "첫 보석을 실제로 얻을 수 있다"
+goal first_gem for REACH: reach gems == 1 within 1200
+
+intent FUN "점프 높이와 발판 간격이 기분 좋다" manual

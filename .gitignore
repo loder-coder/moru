@@ -1,0 +1,3 @@
+target/
+**/proof/verdict.json
+**/proof/REPORT.md

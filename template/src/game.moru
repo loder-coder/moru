@@ -1,0 +1,255 @@
+// 별지기: 내려오는 운석을 쏘아 마을을 지킨다.
+
+game "별지기" {
+  screen 240 240
+  scale 3
+  fps 60
+}
+
+const WIDTH = 240
+const HEIGHT = 240
+const SHIP_Y = 208
+const MAX_HP = 3
+const GOAL = 300        // 이 점수면 승리
+const RELOAD = 12       // 총알 사이의 틱
+const BLINK = 60        // 맞은 뒤 무적 시간
+
+enum Mode { Title, Play, Win, Over }
+
+state {
+  mode: Mode = Mode.Title
+  hp: int[0 to MAX_HP] = MAX_HP
+  score: int[0 to GOAL] = 0
+  ship_x: int[0 to WIDTH - 16] = 112
+  reload: int[0 to RELOAD] = 0
+  blink: int[0 to BLINK] = 0
+  wait: int[0 to 60] = 30           // 다음 운석까지
+  clock: int[0 to 239] = 0          // 배경 움직임
+}
+
+pool bullets[8] {
+  x: int[0 to WIDTH]
+  y: int[-8 to HEIGHT]
+}
+
+pool rocks[12] {
+  x: int[0 to WIDTH - 16]
+  y: int[-16 to HEIGHT]
+  speed: int[1 to 3]
+  big: bool
+}
+
+pool sparks[40] {
+  x: int[-40 to WIDTH + 40]
+  y: int[-40 to HEIGHT + 40]
+  dx: int[-2 to 2]
+  dy: int[-2 to 2]
+  life: int[1 to 20]
+}
+
+sprite ship {
+  ".......WW......."
+  "......WSSW......"
+  "......WSSW......"
+  ".....WWSSWW....."
+  ".....WAWWAW....."
+  "....WWAWWAWW...."
+  "...RWWWWWWWWR..."
+  "..RRWWAWWAWWRR.."
+  ".RR.WWWWWWWW.RR."
+  "RR...OO..OO...RR"
+  "......Y..Y......"
+}
+
+sprite rock {
+  ".....DDDDD......"
+  "...DDAAAAADD...."
+  "..DAAAAAAAAAD..."
+  ".DAAIIAAAAAAAD.."
+  ".DAAIIAAAAAAADD."
+  "DAAAAAAAAIIAAAD."
+  "DAAAAAAAIIIIAADD"
+  "DAAAAAAAIIIIAAAD"
+  "DAAIAAAAAIIAAAAD"
+  "DAIIIAAAAAAAAADD"
+  ".DAIAAAAAAAAAAD."
+  ".DDAAAAAIAAAADD."
+  "..DAAAAAAAAADD.."
+  "...DDAAAAADDD..."
+  ".....DDDDDD....."
+}
+
+sprite heart {
+  ".RR.RR."
+  "RPPRRRR"
+  "RPRRRRR"
+  ".RRRRR."
+  "..RRR.."
+  "...R..."
+}
+
+sound shoot { freq: 880, slide: -500, ms: 90, volume: 25 }
+sound boom { freq: 300, slide: -240, ms: 220, volume: 45, noise: 80 }
+sound hurt { freq: 160, slide: -90, ms: 350, volume: 60, noise: 30 }
+sound cheer { freq: 523, slide: 520, ms: 500, volume: 40 }
+
+action new_game() {
+  mode = Mode.Play
+  hp = MAX_HP
+  score = 0
+  ship_x = 112
+  reload = 0
+  blink = 0
+  wait = 30
+  clear bullets
+  clear rocks
+  clear sparks
+}
+
+action burst(cx: int[0 to WIDTH], cy: int[-16 to HEIGHT]) {
+  for i in 0 to 5 {
+    let vx = rand(-2 to 2)
+    let vy = rand(-2 to 2)
+    let life = rand(8 to 20)
+    spawn sparks { x: cx, y: cy, dx: vx, dy: vy, life: life } else { }
+  }
+}
+
+system menus when mode != Mode.Play and pressed(Key.Start)
+  writes mode, hp, score, ship_x, reload, blink, wait, bullets, rocks, sparks
+{
+  do new_game()
+}
+
+system tick_clock writes clock {
+  clock = (clock + 1) % 240
+}
+
+system move_ship when mode == Mode.Play writes ship_x, blink {
+  if held(Key.Left) { ship_x = max(ship_x - 3, 0) }
+  if held(Key.Right) { ship_x = min(ship_x + 3, WIDTH - 16) }
+  if blink > 0 { blink -= 1 }
+}
+
+system shoot_bullets when mode == Mode.Play writes bullets, reload {
+  if reload > 0 {
+    reload -= 1
+  } else if held(Key.A) {
+    spawn bullets { x: ship_x + 7, y: SHIP_Y } else { }
+    reload = RELOAD
+    play shoot
+  }
+}
+
+system drop_rocks when mode == Mode.Play writes rocks, wait, random {
+  if wait > 0 {
+    wait -= 1
+  } else {
+    let x = rand(0 to WIDTH - 16)
+    let speed = rand(1 to 3)
+    let roll = rand(1 to 5)
+    spawn rocks { x: x, y: -16, speed: speed, big: roll == 1 } else { }
+    wait = 45 - score / 15
+  }
+}
+
+system fly when mode == Mode.Play writes bullets {
+  for b in bullets {
+    if b.y < 0 { kill b } else { b.y -= 5 }
+  }
+}
+
+system fall when mode == Mode.Play writes rocks, hp, mode, blink {
+  for r in rocks keep hp > 0 or blink > 0 {
+    let hits = overlap(r.x, r.y, 16, 15, ship_x + 3, SHIP_Y + 2, 10, 8)
+    if hits and blink == 0 {
+      kill r
+      hp -= 1
+      blink = BLINK
+      play hurt
+    } else if r.y + r.speed > HEIGHT {
+      kill r
+    } else {
+      r.y += r.speed
+    }
+  }
+  if hp == 0 { mode = Mode.Over }
+}
+
+system hit_rocks when mode == Mode.Play writes bullets, rocks, sparks, score, mode, random {
+  for r in rocks {
+    for b in bullets {
+      if r.alive and overlap(b.x, b.y, 2, 6, r.x, r.y, 16, 15) {
+        kill b
+        kill r
+        score = min(score + (if r.big then 20 else 10), GOAL)
+        do burst(r.x + 8, r.y)
+        play boom
+      }
+    }
+  }
+  if score >= GOAL { mode = Mode.Win }
+}
+
+system move_sparks writes sparks {
+  for s in sparks {
+    if s.life == 1 {
+      kill s
+    } else {
+      s.x = clamp(s.x + s.dx, -40, WIDTH + 40)
+      s.y = clamp(s.y + s.dy, -40, HEIGHT + 40)
+      s.life -= 1
+    }
+  }
+}
+
+tick {
+  menus
+  tick_clock
+  move_ship
+  shoot_bullets
+  drop_rocks
+  fly
+  fall
+  hit_rocks
+  move_sparks
+}
+
+draw {
+  background(#black)
+  for i in 0 to 29 {
+    let depth = i % 3
+    let y = (i * 53 + clock * (depth + 1)) % HEIGHT
+    rect(i * 37 % WIDTH, y, 1, 1 + depth, if depth == 2 then #gray else #ink)
+  }
+  rect(0, HEIGHT - 8, WIDTH, 8, #teal)
+
+  for s in sparks { rect(s.x, s.y, 2, 2, if s.life > 10 then #yellow else #orange) }
+  for b in bullets { rect(b.x, b.y, 2, 6, #cyan) }
+  for r in rocks {
+    image(rock, r.x, r.y)
+    if r.big { frame(r.x - 1, r.y - 1, 18, 17, #yellow) }
+  }
+  if mode == Mode.Play and blink / 4 % 2 == 0 { image(ship, ship_x, SHIP_Y) }
+
+  match mode {
+    Mode.Title => {
+      centered(70, #yellow, "별지기", 3)
+      centered(130, #white, "← → 이동   Z 발사")
+      if clock / 30 % 2 == 0 { centered(160, #cyan, "Enter 를 누르세요") }
+    }
+    Mode.Play => {
+      text(6, 4, #white, "{score} / {GOAL}")
+      for i in 1 to hp { image(heart, WIDTH - 10 * i, 6) }
+    }
+    Mode.Win => {
+      centered(80, #lime, "마을을 지켰다!", 2)
+      centered(130, #white, "Enter 로 다시 시작")
+    }
+    Mode.Over => {
+      centered(80, #red, "게임 오버", 2)
+      centered(112, #gray, "점수 {score}")
+      centered(135, #white, "Enter 로 다시 시작")
+    }
+  }
+}

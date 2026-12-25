@@ -1,0 +1,54 @@
+// 사람은 이 파일(또는 `moru contract` 의 출력)만 읽으면 된다.
+
+intent LIFE "체력이 0이 되면 바로 게임 오버가 되고, 게임 오버가 아닌데 체력이 0인 순간은 없다"
+rule dead_is_over for LIFE: always hp == 0 implies mode == Mode.Over
+
+intent WIN "목표 점수를 채우면 이긴다"
+rule full_score_wins for WIN: always score == GOAL implies mode == Mode.Win
+rule win_needs_score for WIN: always mode == Mode.Win implies score == GOAL
+goal can_win for WIN: reach mode == Mode.Win within 14400 toward score
+
+intent SCORE "점수는 새 게임을 시작할 때 말고는 줄지 않는다"
+rule score_never_drops for SCORE: step score >= old(score) or (old(mode) != Mode.Play and mode == Mode.Play)
+
+intent HIT "운석을 맞히면 그 운석과 총알이 사라지고, 그때만 점수가 오른다"
+rule score_costs_a_rock for HIT: step score > old(score) implies count(rocks) < old(count(rocks)) and count(bullets) < old(count(bullets))
+
+intent FRESH "새 게임은 언제나 같은 상태에서 시작한다"
+rule new_game_is_fresh for FRESH: step old(mode) != Mode.Play and mode == Mode.Play
+  implies hp == 3 and score == 0 and blink == 0 and reload == 0 and count(rocks) == 0 and count(bullets) == 0
+
+intent FAIR "맞은 직후에는 잠깐 무적이라 연달아 죽지 않는다"
+rule no_double_hit for FAIR: step old(blink) > 0 and old(mode) == Mode.Play implies hp >= old(hp)
+
+intent LOSE "가만히 있으면 언젠가 진다"
+scenario idle_loses for LOSE {
+  press Key.Start
+  wait 3600
+  expect mode == Mode.Over
+}
+goal can_lose for LOSE: reach mode == Mode.Over within 14400 toward 0 - hp
+
+intent MOVE "왼쪽·오른쪽 키로 움직이고 화면 밖으로 나가지 않는다"
+scenario moves for MOVE {
+  press Key.Start
+  expect mode == Mode.Play and ship_x == 112
+  hold Key.Left for 10
+  expect ship_x == 82
+  hold Key.Left for 100
+  expect ship_x == 0
+  hold Key.Right for 200
+  expect ship_x == WIDTH - 16
+}
+
+intent SHOOT "Z 를 누르면 일정한 간격으로 총알이 나간다"
+scenario shoots for SHOOT {
+  press Key.Start
+  expect count(bullets) == 0
+  hold Key.A for 1
+  expect count(bullets) == 1
+  hold Key.A for 2 * (RELOAD + 1)
+  expect count(bullets) == 3
+}
+
+intent FEEL "운석이 터질 때 시원하고, 난이도가 지루하지 않다" manual

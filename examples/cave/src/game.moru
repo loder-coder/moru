@@ -1,0 +1,208 @@
+// 동굴 탈출: 보석을 모두 모으고 문으로 나간다. 위치 단위는 1/16 픽셀.
+
+game "동굴 탈출" {
+  screen 320 240
+  scale 3
+  fps 60
+}
+
+const TILE = 16
+const UNIT = 16             // 1픽셀 = 16단위
+const BODY = 12             // 주인공 크기 (픽셀)
+const RUN = 24              // 달리기 속도 (단위/틱)
+const JUMP = 84             // 점프 순간 속도. 3칸 반까지 오른다
+const GEMS = 6
+const START_X = 24 * UNIT
+const FLOOR = 212           // 맨 아래 바닥에 섰을 때의 높이 (픽셀)
+const START_Y = FLOOR * UNIT
+
+enum Mode { Title, Play, Clear }
+
+// # 벽   o 보석   D 문   . 빈 곳
+map cave {
+  "####################"
+  "#..................#"
+  "#..o..........o....#"
+  "#.####......####...#"
+  "#..................#"
+  "#.......####.......#"
+  "#..................#"
+  "#...o..........o..D#"
+  "#.####...##...######"
+  "#..................#"
+  "#..................#"
+  "#.....#####....##..#"
+  "#..o...........o...#"
+  "#..................#"
+  "####################"
+}
+
+state {
+  mode: Mode = Mode.Title
+  x: int[TILE * UNIT to 293 * UNIT - 1] = START_X
+  y: int[TILE * UNIT to 213 * UNIT - 1] = START_Y
+  vx: int[-RUN to RUN] = 0
+  vy: int[-JUMP to 96] = 0
+  ground: bool = false
+  left: bool = false           // 보는 방향
+  gems: int[0 to GEMS] = 0
+  ticks: int[0 to 359999] = 0  // 걸린 시간
+}
+
+array taken[300]: bool = false   // 칸마다 보석을 주웠는가
+
+sprite hero {
+  "...TTTTTT..."
+  "..TTTTTTYYW."
+  "..TGGGGGGYW."
+  "..GWWKWWKG.."
+  "..GWWKWWKG.."
+  "..TGGGGGGT.."
+  "...OOOOOO..."
+  ".UUOTTTTOT.."
+  ".UUOTTTTOT.."
+  ".UUOOOOOO..."
+  "...NN..NN..."
+  "..KKK..KKK.."
+}
+
+sprite gem {
+  "...CCCC..."
+  "..CWWCCS.."
+  ".CWWCCCSS."
+  "CWWCCCCSSS"
+  ".CCCCCSSS."
+  "..CCCSSS.."
+  "...CSSS..."
+  "....SS...."
+}
+
+sprite wall {
+  "DDDDDDDIDDDDDDDD"
+  "DAAAAADIDAAAAAAA"
+  "DAAAADDIDAAAAAAD"
+  "DADDDDDIDADDDDDD"
+  "DDDDDDDIDDDDDDDD"
+  "IIIIIIIIIIIIIIII"
+  "DDDIDDDDDDDDDDID"
+  "AADIDAAAAAAAADID"
+  "ADDIDAAAAAAADDID"
+  "DDDIDADDDDDDDDID"
+  "DDDIDDDDDDDDDDID"
+  "IIIIIIIIIIIIIIII"
+  "DDDDDDDDDIDDDDDD"
+  "DAAAAAADDIDAAAAA"
+  "DADDDDDDDIDADDDD"
+  "IIIIIIIIIIIIIIII"
+}
+
+sound jump { freq: 300, slide: 350, ms: 120, volume: 25 }
+sound pick { freq: 780, slide: 500, ms: 130, volume: 30 }
+sound open_door { freq: 392, slide: 600, ms: 600, volume: 40 }
+
+fn wall_at(px: int[0 to 319], py: int[0 to 239]) -> bool = cave[px / TILE, py / TILE] == '#'
+
+// 주인공을 (ux, uy)에 두어도 벽과 겹치지 않는가
+fn fits(ux: int[0 to 4912], uy: int[0 to 3632]) -> bool =
+  not wall_at(ux / UNIT, uy / UNIT)
+  and not wall_at(ux / UNIT + BODY - 1, uy / UNIT)
+  and not wall_at(ux / UNIT, uy / UNIT + BODY - 1)
+  and not wall_at(ux / UNIT + BODY - 1, uy / UNIT + BODY - 1)
+
+system begin when mode != Mode.Play and pressed(Key.Start)
+  writes mode, x, y, vx, vy, ground, left, gems, ticks, taken
+{
+  mode = Mode.Play
+  x = START_X
+  y = START_Y
+  vx = 0
+  vy = 0
+  ground = false
+  left = false
+  gems = 0
+  ticks = 0
+  fill taken = false
+}
+
+system time when mode == Mode.Play writes ticks {
+  ticks = min(ticks + 1, 359999)
+}
+
+system steer when mode == Mode.Play writes vx, vy, left {
+  vx = 0
+  if held(Key.Left) { vx = -RUN  left = true }
+  if held(Key.Right) { vx = RUN  left = false }
+  if pressed(Key.A) and ground {
+    vy = -JUMP
+    play jump
+  } else {
+    vy = min(vy + 4, 96)
+  }
+}
+
+system move when mode == Mode.Play writes x, y, vy, ground {
+  if fits(x + vx, y) { x += vx }
+  ground = false
+  if fits(x, y + vy) {
+    y += vy
+  } else {
+    // 한 픽셀씩 다가가 벽에 붙는다
+    let dir = if vy > 0 then UNIT else -UNIT
+    for i in 1 to 6 {
+      if fits(x, y + dir) { y += dir }
+    }
+    ground = vy > 0
+    vy = 0
+  }
+}
+
+system collect when mode == Mode.Play writes gems, taken, mode {
+  let cx = (x / UNIT + BODY / 2) / TILE
+  let cy = (y / UNIT + BODY / 2) / TILE
+  let here = cy * 20 + cx
+  if cave[cx, cy] == 'o' and not taken[here] and gems < GEMS {
+    taken[here] = true
+    gems += 1
+    play pick
+  }
+  if cave[cx, cy] == 'D' and gems == GEMS {
+    mode = Mode.Clear
+    play open_door
+  }
+}
+
+tick { begin time steer move collect }
+
+draw {
+  background(#black)
+  for ty in 0 to height(cave) - 1 {
+    for tx in 0 to width(cave) - 1 {
+      let c = cave[tx, ty]
+      if c == '#' { image(wall, tx * TILE, ty * TILE) }
+      if c == 'o' and not taken[ty * 20 + tx] { image(gem, tx * TILE + 3, ty * TILE + 4) }
+      if c == 'D' {
+        rect(tx * TILE + 2, ty * TILE, 12, 16, if gems == GEMS then #lime else #brown)
+        rect(tx * TILE + 10, ty * TILE + 8, 2, 2, #yellow)
+      }
+    }
+  }
+  image(hero, x / UNIT, y / UNIT, left)
+  rect(16, 1, 60, 14, #black)
+  rect(236, 1, 60, 14, #black)
+  text(20, 2, #white, "보석 {gems}/{GEMS}")
+  text(240, 2, #white, "{ticks / 60}초")
+  match mode {
+    Mode.Title => {
+      rect(60, 80, 200, 70, #ink)
+      centered(88, #yellow, "동굴 탈출", 2)
+      centered(120, #white, "← → 이동   Z 점프")
+      centered(134, #cyan, "Enter 로 시작")
+    }
+    Mode.Play => { }
+    Mode.Clear => {
+      rect(60, 80, 200, 70, #ink)
+      centered(90, #lime, "탈출 성공!", 2)
+      centered(125, #white, "{ticks / 60}초 걸렸어요")
+    }
+  }
+}

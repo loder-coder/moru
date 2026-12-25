@@ -1,0 +1,337 @@
+//! moru: AI가 쓰고, 기계가 검수하고, 사람은 의도만 확인하는 2D 게임 언어.
+
+mod audit;
+mod check;
+mod code;
+mod diag;
+mod help;
+mod ir;
+mod kernel;
+mod play;
+mod project;
+mod render;
+mod sim;
+mod solver;
+mod syntax;
+mod vc;
+mod vm;
+
+#[cfg(test)]
+mod tests;
+
+use project::{Level, Lock, Project};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::exit;
+
+const USAGE: &str = "\
+moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
+
+  moru new <폴더>              새 프로젝트 (AI용 안내 포함)
+  moru check [폴더]            전체 검수. 결과는 proof/ 에 남는다
+        --fast                 증명과 시나리오만 (고치는 동안)
+        --json                 AI용 JSON 출력
+  moru run [폴더]              창에서 플레이
+        --replay <goal>        목표 증거 영상을 재생한 뒤 이어서 플레이
+  moru build [폴더] [-o x.exe] 배포용 실행 파일 (검수 통과 + 명세 승인 필요)
+  moru contract [폴더]         사람이 읽을 계약만 보기
+  moru accept [폴더]           지금 명세를 승인 (사람이 실행)
+  moru audit [폴더]            코드를 일부러 망가뜨려 명세의 빈틈 찾기
+        --max <n>              변이 수 상한 (기본 300)
+  moru sim [폴더]              창 없이 실행하고 상태를 JSON으로 출력
+  moru shot [폴더] [-o x.png]  창 없이 실행하고 화면을 저장
+        --input \"Start*1, Right+A*30, _*10, Click@50:60*1\"
+        --replay <goal>  --tick <n>  --seed <n>
+  moru explain [코드]          진단 코드 설명
+";
+
+struct Args {
+    pos: Vec<String>,
+    opt: Vec<(String, String)>,
+}
+
+impl Args {
+    fn get(&self, k: &str) -> Option<&str> {
+        self.opt.iter().find(|o| o.0 == k).map(|o| o.1.as_str())
+    }
+    fn has(&self, k: &str) -> bool {
+        self.get(k).is_some()
+    }
+    fn dir(&self) -> PathBuf {
+        PathBuf::from(self.pos.first().map_or(".", |s| s.as_str()))
+    }
+    fn num(&self, k: &str, default: i64) -> i64 {
+        match self.get(k) {
+            None => default,
+            Some(s) => s.parse().unwrap_or_else(|_| die(&format!("--{k} 에는 숫자가 필요합니다"))),
+        }
+    }
+}
+
+fn die(m: &str) -> ! {
+    eprintln!("{m}");
+    exit(2)
+}
+
+fn parse_args(v: impl Iterator<Item = String>) -> Args {
+    let mut a = Args { pos: vec![], opt: vec![] };
+    let mut v = v.peekable();
+    while let Some(s) = v.next() {
+        let Some(k) = s.strip_prefix("--").or_else(|| s.strip_prefix('-')) else {
+            a.pos.push(s);
+            continue;
+        };
+        let value = match k {
+            "json" | "fast" | "yes" => String::new(),
+            "o" | "input" | "replay" | "tick" | "seed" | "max" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
+        };
+        a.opt.push((k.into(), value));
+    }
+    a
+}
+
+/// 프로젝트를 연다. 문법·의미 오류가 있으면 출력하고 끝낸다.
+fn open(a: &Args) -> Project {
+    match project::open(&a.dir()) {
+        Err(e) => die(&e),
+        Ok(Ok(p)) => p,
+        Ok(Err(ds)) => {
+            if a.has("json") {
+                println!("{}", serde_json::to_string_pretty(&json!({ "status": "INVALID", "errors": ds })).unwrap());
+            } else {
+                println!("INVALID — 오류 {}개{}", ds.len(), project::diags(&ds));
+            }
+            exit(1)
+        }
+    }
+}
+
+fn main() {
+    if let Some(c) = payload() {
+        if let Err(e) = play::play(&c, "", None) {
+            die(&e);
+        }
+        return;
+    }
+    let mut args = std::env::args().skip(1);
+    let cmd = args.next().unwrap_or_default();
+    let a = parse_args(args);
+    match cmd.as_str() {
+        "new" => new(&a),
+        "check" => {
+            let p = open(&a);
+            let level = if a.has("fast") { Level::Fast } else { Level::Full };
+            let v = project::verify(&p, level);
+            if level == Level::Full {
+                v.save(&p);
+            }
+            if a.has("json") {
+                println!("{}", serde_json::to_string_pretty(&v.json(&p.p)).unwrap());
+            } else {
+                print!("{}", v.text(&p.p));
+            }
+            exit(if v.errors.is_empty() { 0 } else { 1 });
+        }
+        "run" => {
+            let p = open(&a);
+            let trace = a.get("replay").map(|g| p.trace(g).unwrap_or_else(|| die(&format!("proof/{g}.trace 가 없습니다. 먼저 moru check 를 실행하세요."))));
+            // 검수 전에도 시험해 볼 수 있지만, 안전 검사를 켜고 창에 표시한다
+            let checked = code::compile(&p.p, true);
+            if let Err(e) = play::play(&checked, " [개발 실행 — 검사 켜짐]", trace) {
+                die(&format!("실행이 멈췄습니다: {e}"));
+            }
+        }
+        "build" => build(&a),
+        "contract" => {
+            let p = open(&a);
+            let v = project::verify(&p, Level::Fast);
+            println!("{}", v.report(&p.p).split("\n## 숫자").next().unwrap());
+        }
+        "accept" => accept(&a),
+        "audit" => run_audit(&a),
+        "sim" | "shot" => simulate(&a, cmd == "shot"),
+        "explain" => {
+            let want = a.pos.first();
+            for (c, m, h) in help::CODES.iter().filter(|c| want.is_none_or(|w| w.eq_ignore_ascii_case(c.0))) {
+                println!("{c}  {m}\n      {h}");
+            }
+        }
+        _ => print!("{USAGE}"),
+    }
+}
+
+fn new(a: &Args) {
+    let Some(name) = a.pos.first() else { die("moru new <폴더>") };
+    let dir = Path::new(name);
+    if dir.exists() && dir.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+        die(&format!("{name} 이(가) 비어 있지 않습니다"));
+    }
+    let files = [
+        ("src/game.moru", include_str!("../template/src/game.moru")),
+        ("spec/spec.moru", include_str!("../template/spec/spec.moru")),
+        ("AGENTS.md", include_str!("../template/AGENTS.md")),
+        (".claude/skills/moru/SKILL.md", include_str!("../skill/SKILL.md")),
+        (".claude/skills/moru/LANGUAGE.md", include_str!("../docs/LANGUAGE.md")),
+    ];
+    for (f, text) in files {
+        let path = dir.join(f);
+        let done = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, text));
+        done.unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
+    }
+    println!("{name} 을(를) 만들었습니다.\n  moru check {name}\n  moru run {name}");
+}
+
+fn accept(a: &Args) {
+    let p = open(a);
+    match p.lock() {
+        Lock::Same => return println!("이미 승인된 명세와 같습니다."),
+        Lock::Changed(d) => println!("승인된 명세에서 바뀐 것:\n  {}\n", d.join("\n  ")),
+        Lock::None => {
+            println!("의도와 규칙:\n");
+            p.p.intents.iter().for_each(|i| println!("  {}: {}", i.id, i.text));
+            println!();
+            let texts = p.p.rules.iter().map(|r| &r.text).chain(p.p.goals.iter().map(|g| &g.text)).chain(p.p.scenarios.iter().map(|s| &s.text));
+            texts.for_each(|t| println!("  {t}"));
+            println!("\n규칙에 쓰인 이름의 뜻:\n");
+            p.p.vocab.iter().for_each(|(k, v)| println!("  {k}: {v}"));
+            for (l, why) in p.axioms() {
+                println!("\n  증명 없이 믿음: {} — {why}", p.src.at(l));
+            }
+            println!();
+        }
+    }
+    if !a.has("yes") {
+        println!("이 명세가 원하는 게임이 맞으면 y 를 입력하세요:");
+        let mut s = String::new();
+        let _ = std::io::stdin().read_line(&mut s);
+        if s.trim() != "y" {
+            die("승인하지 않았습니다.");
+        }
+    }
+    p.accept().unwrap_or_else(|e| die(&e));
+    println!("승인했습니다 (spec.lock).");
+}
+
+fn run_audit(a: &Args) {
+    let p = open(a);
+    let v = project::verify(&p, Level::Full);
+    if !v.ok() {
+        println!("{}", v.text(&p.p));
+        die("먼저 moru check 를 통과해야 감사할 수 있습니다.");
+    }
+    let witness: Vec<_> = p.p.goals.iter().map(|g| p.trace(&g.name)).collect();
+    let (ms, total) = audit::audit(&p.p, &witness, a.num("max", 300).max(1) as usize, |i, n| {
+        if i % 20 == 0 && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            eprintln!("  {i}/{n}");
+        }
+    });
+    let live: Vec<_> = ms.iter().filter(|m| m.killed.is_none()).collect();
+    let line = |m: &audit::Mutant| p.src.texts[m.loc.file as usize].lines().nth(m.loc.line as usize - 1).unwrap_or("").trim().to_string();
+    if a.has("json") {
+        let v: Vec<_> = live.iter().map(|m| json!({ "at": p.src.at(m.loc), "in": m.unit, "big": m.big(), "change": m.what, "source": line(m) })).collect();
+        println!("{}", serde_json::to_string_pretty(&json!({ "tried": ms.len(), "sites": total, "caught": ms.len() - live.len(), "survived": v })).unwrap());
+        return;
+    }
+    println!("변이 {}개 중 {}개를 알아챔 (전체 자리 {total}개)", ms.len(), ms.len() - live.len());
+    let mut by = std::collections::BTreeMap::new();
+    ms.iter().filter_map(|m| m.killed.as_ref()).for_each(|k| *by.entry(k).or_insert(0) += 1);
+    by.iter().for_each(|(k, n)| println!("  {n:4}  {k}"));
+    let mut units = std::collections::BTreeMap::new();
+    for m in &ms {
+        let n: &mut (usize, usize) = units.entry(&m.unit).or_default();
+        n.0 += m.killed.is_some() as usize;
+        n.1 += 1;
+    }
+    println!("\n알아챈 비율 (낮을수록 명세가 덜 보는 곳):");
+    units.iter().for_each(|(k, n)| println!("  {:3}%  {k} ({}/{})", n.0 * 100 / n.1, n.0, n.1));
+    println!("\n통째로 없어져도 명세가 모르는 것 — 의도와 관련 있으면 rule/scenario 를 더한다:");
+    let show = |m: &&audit::Mutant| println!("  {}  {} ({})   | {}", p.src.at(m.loc), m.what, m.unit, line(m));
+    live.iter().copied().filter(|m| m.big() || a.has("all")).for_each(|m| show(&m));
+    let small = live.iter().filter(|m| !m.big()).count();
+    if small > 0 && !a.has("all") {
+        println!("\n그 밖에 수나 연산자가 조금 바뀐 변이 {small}개가 살아남음 (--all 로 보기)");
+    }
+}
+
+fn simulate(a: &Args, shot: bool) {
+    let p = open(a);
+    let c = code::compile(&p.p, true);
+    let mut t = match a.get("replay") {
+        Some(g) => p.trace(g).unwrap_or_else(|| die(&format!("proof/{g}.trace 가 없습니다"))),
+        None => sim::Trace::parse(a.num("seed", 1), a.get("input").unwrap_or("")).unwrap_or_else(|e| die(&e)),
+    };
+    if let Some(n) = a.get("tick") {
+        let n: u32 = n.parse().unwrap_or_else(|_| die("--tick 에는 숫자가 필요합니다"));
+        let last = t.runs.last().map_or(vm::Input::default(), |r| vm::Input { keys: 0, ..r.0 });
+        let have = t.len();
+        if have < n {
+            t.push(last, n - have);
+        }
+        let all: Vec<_> = t.inputs().take(n as usize).collect();
+        t.runs.clear();
+        all.into_iter().for_each(|i| t.push(i, 1));
+    }
+    let mut m = vm::Vm::new(&c, t.seed, true);
+    let mut bad = m.begin().err();
+    let mut n = 0;
+    for i in t.inputs() {
+        if bad.is_some() {
+            break;
+        }
+        bad = m.tick(i).err();
+        n += 1;
+    }
+    let mut out = json!({ "tick": n, "state": sim::dump(&p.p, &c, &m.mem) });
+    if let Some(v) = &bad {
+        out["violation"] = json!({ "code": v.code, "what": v.what, "unit": v.unit, "at": p.src.at(v.loc) });
+    }
+    if shot {
+        let mut cv = render::Canvas::new(c.w, c.h);
+        let _ = m.draw(&mut cv);
+        let file = a.get("o").unwrap_or("shot.png");
+        std::fs::write(file, cv.png(2)).unwrap_or_else(|e| die(&format!("{file}: {e}")));
+        out["image"] = file.into();
+    }
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    exit(bad.is_some() as i32);
+}
+
+// ── 배포판: 실행기 뒤에 바이트코드를 붙인 파일 하나 ──
+
+const MAGIC: &[u8; 8] = b"MORUGAME";
+
+fn payload() -> Option<code::Code> {
+    let b = std::fs::read(std::env::current_exe().ok()?).ok()?;
+    let rest = b.strip_suffix(MAGIC)?;
+    let (rest, len) = rest.split_at(rest.len() - 8);
+    let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
+    serde_json::from_slice(&rest[rest.len() - len..]).ok()
+}
+
+fn build(a: &Args) {
+    let p = open(a);
+    let v = project::verify(&p, Level::Full);
+    v.save(&p);
+    if !v.ok() {
+        print!("{}", v.text(&p.p));
+        die("\n검수를 통과하지 않은 게임은 배포판을 만들지 않습니다.");
+    }
+    if v.locked != "승인됨" {
+        v.changes.iter().for_each(|c| println!("  {c}"));
+        die(&format!("명세가 {} 상태입니다. 사람이 `moru contract` 로 확인하고 `moru accept` 를 실행해야 합니다.", v.locked));
+    }
+    let mut exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    // 콘솔 창이 뜨지 않도록 PE 서브시스템을 GUI(2)로 바꾼다
+    if exe.starts_with(b"MZ") {
+        let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+        exe[pe + 4 + 20 + 68] = 2;
+    }
+    let code = serde_json::to_vec(&code::compile(&p.p, false)).unwrap();
+    exe.extend(&code);
+    exe.extend((code.len() as u64).to_le_bytes());
+    exe.extend(MAGIC);
+    let name = a.get("o").map_or_else(|| p.dir.join("game.exe"), PathBuf::from);
+    std::fs::write(&name, exe).unwrap_or_else(|e| die(&format!("{}: {e}", name.display())));
+    println!("{} ({}) — 증명 {}/{}", name.display(), v.status, v.proved(), v.obls.len());
+}
