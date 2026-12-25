@@ -188,7 +188,8 @@ fn new(a: &Args) {
     // 승인된 명세가 언제 어떻게 바뀌었는지 남도록 저장소로 시작한다. git이 없거나 이미 저장소 안이면 그대로 둔다
     let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(dir).output().is_ok_and(|o| o.status.success());
     let repo = !git(&["rev-parse", "--is-inside-work-tree"]) && git(&["init", "-q"]);
-    println!("{name} 을(를) 만들었습니다{}.\n  moru check {name}\n  moru run {name}", if repo { " (git 저장소 포함)" } else { "" });
+    println!("{name} 을(를) 만들었습니다{}. 지금은 견본 게임이 들어 있습니다.\n", if repo { " (git 저장소 포함)" } else { "" });
+    println!("  cd \"{name}\"\n  moru run        견본을 해 본다\n  claude          만들고 싶은 게임을 말한다. 견본은 새 게임으로 바뀐다");
 }
 
 fn accept(a: &Args) {

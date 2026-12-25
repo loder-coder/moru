@@ -18,12 +18,14 @@ AI가 쓰고, 기계가 검수하고, 사람은 **의도와 규칙만** 읽는 2
 ```
 cargo install --path .             # moru 를 어디서나 쓸 수 있게 설치
 
-moru new mygame                    # AI용 안내(.claude/skills/moru)까지 들어 있는 새 프로젝트
-moru run mygame                    # 창에서 플레이
-moru check mygame                  # 검수. 결과는 mygame/proof/REPORT.md
-moru contract mygame               # 사람이 읽을 계약
-moru accept mygame                 # 승인 (사람이 실행)
-moru build mygame -o mygame.exe    # 파일 하나짜리 배포판
+moru new mygame       # 견본 게임과 AI용 안내가 들어 있는 새 프로젝트
+cd mygame
+moru run              # 창에서 플레이
+claude                # 만들고 싶은 게임을 말한다. 다 되면 아래로
+
+moru contract         # 사람이 읽을 계약: 의도와 규칙
+moru accept           # 원하는 게임이 맞으면 승인 (사람이 터미널에서)
+moru build -o mygame.exe    # 파일 하나짜리 배포판
 ```
 
 새 프로젝트 폴더에서 Claude Code를 열고 원하는 게임을 말하면 된다. AI는 `SKILL.md` 의 순서를 따른다.
