@@ -278,6 +278,88 @@ fn assume_is_used_but_reported() {
     assert_eq!(f[0].v.code, "A01"); // 실행에서 거짓이면 들킨다
 }
 
+/// 범위 밖의 칸과 이미 죽은 원소는 합에 들지 않는다. 바꾸어도 합은 그대로여야 한다.
+#[test]
+fn sums_ignore_what_is_outside() {
+    let spec = "intent I \"i\"\nrule r for I: always n == sum(i in 1 to 3: a[i])\n";
+    let s = |at: u32, by: u32| {
+        format!("array a[5]: int[0 to 1] = 0 state {{ n: int[0 to 3] = 0 }} system s writes a, n {{ if a[{at}] == 0 {{ a[{at}] = 1  n = min(n + {by}, 3) }} }} tick {{ s }}")
+    };
+    for at in 0..5 {
+        let inside = (1..=3).contains(&at) as u32;
+        assert!(failures(&s(at, inside), spec).is_empty(), "{at}");
+        assert_eq!(failures(&s(at, 1 - inside), spec), ["V10"], "{at}");
+    }
+    // 죽인 뒤에 필드를 바꾼다
+    let spec = "intent I \"i\"\nrule r for I: always n == count(e in p: e.g)\n";
+    let s = |after: &str| {
+        format!(
+            "pool p[4] {{ g: bool }} state {{ n: int[0 to 4] = 0 }}
+             system s writes p, n {{ n = 0  clear p  spawn p {{ g: false }} else {{ }}  for e in p {{ if not e.g {{ kill e  e.g = true  {after} }} }} }} tick {{ s }}"
+        )
+    };
+    assert!(failures(&s(""), spec).is_empty());
+    assert_eq!(failures(&s("n = min(n + 1, 4)"), spec), ["V10"]);
+}
+
+/// 채운 값은 같아도 본문이 자리 번호를 읽으면 자리마다 값이 다르다.
+#[test]
+fn fill_adds_up_place_by_place() {
+    let s = "array a[4]: int[0 to 1] = 0 state { n: int[0 to 9] = 0 } system s writes a, n { if n == 0 { fill a = 1  n = 6 } } tick { s }";
+    let rule = |r: &str| failures(s, &format!("intent I \"i\"\nrule r for I: always {r}\n"));
+    assert!(rule("n == sum(i in 0 to 3: a[i] * i)").is_empty());
+    assert_eq!(rule("sum(i in 0 to 3: a[i] * i) != 6"), ["V10"]);
+    assert_eq!(rule("n == sum(i in 0 to 3: a[i]) + 2 or n == 0"), Vec::<&str>::new());
+    assert_eq!(rule("n == sum(i in 0 to 3: a[i])"), ["V10"]);
+}
+
+/// 채운 뒤 한 갈래에서만 바꾼 칸은, 합친 뒤에 값을 안다고 하면 안 된다.
+#[test]
+fn cells_written_in_one_branch_are_unknown_after() {
+    let s = |els: &str, check: &str| {
+        format!(
+            "array a[4]: int[0 to 3] = 0 state {{ k: int[0 to 3] = 0 }}
+             system s writes a {{ fill a = 1  if pressed(Key.A) {{ a[k] = 2 }} {els} assert {check} }} tick {{ s }}"
+        )
+    };
+    assert_eq!(failures(&s("", "a[k] == 1"), ""), ["V09"]);
+    assert_eq!(failures(&s("", "a[2] == 1"), ""), ["V09"]);
+    assert!(failures(&s("", "a[k] >= 1"), "").is_empty());
+    assert!(failures(&s("else { a[k] = 3 }", "a[k] >= 2 and (k == 2 or a[2] == 1)"), "").is_empty());
+    assert_eq!(failures(&s("else { a[k] = 3 }", "a[k] == 2"), ""), ["V09"]);
+    // 두 갈래가 서로 다른, 그러나 같을 수도 있는 칸을 바꾼다
+    assert_eq!(failures(&s("else { a[1] = 3 }", "a[k] <= 2"), ""), ["V09"]);
+    assert!(failures(&s("else { a[1] = 3 }", "a[k] <= 2 or k == 1"), "").is_empty());
+    // 갈래마다 다른 값으로 채운다
+    assert!(failures(&s("else { fill a = 3 }", "a[0] == a[3] or k == 0 or k == 3"), "").is_empty());
+    assert_eq!(failures(&s("else { fill a = 3 }", "a[0] == 1 or k == 0"), ""), ["V09"]);
+}
+
+/// 집계의 본문에서 하는 계산도 보통 계산처럼 의무가 된다.
+#[test]
+fn sum_bodies_must_be_computable() {
+    let s = |e: &str| {
+        format!("array a[5]: int[0 to 4] = 0 pool p[3] {{ x: int[0 to 9] }} state {{ n: int[0 to 9] = 0 }} system s writes n {{ if {e} {{ n = 1 }} }} tick {{ s }}")
+    };
+    assert_eq!(failures(&s("any(i in 0 to 4: 8 / a[i] == 2)"), ""), ["V03"]);
+    assert_eq!(failures(&s("count(i in 0 to 4: a[i + 1] == 2) > 1"), ""), ["V02"]);
+    assert_eq!(failures(&s("all(e in p: a[e.x] == 2)"), ""), ["V02"]);
+    assert!(failures(&s("any(i in 0 to 4: a[i] > 0 and 8 / a[i] == 2)"), "").is_empty());
+    assert!(failures(&s("all(e in p: e.x > 4 or a[e.x] == 2)"), "").is_empty());
+}
+
+/// 같은 프로그램은 언제 검사해도 같은 증명을 얻는다. 시간이나 해시 순서에 기대면 판정이 흔들린다.
+#[test]
+fn verdicts_do_not_depend_on_luck() {
+    let p = load(include_str!("../examples/cave/src/game.moru"), include_str!("../examples/cave/spec/spec.moru")).unwrap_or_else(|e| panic!("{}", crate::project::diags(&e)));
+    let run = || vc::verify_all(&p).iter().map(|o| (o.loc, format!("{:?}", o.status))).collect::<Vec<_>>();
+    let first = run();
+    assert!(first.iter().all(|o| o.1.starts_with("Proved")));
+    for _ in 0..3 {
+        assert_eq!(first, run());
+    }
+}
+
 /// 저장된 값은 켤 때 범위 안의 무엇이든 될 수 있다. 초깃값만 보고 증명하면 안 된다.
 #[test]
 fn saved_values_are_unknown_at_start() {
@@ -895,8 +977,19 @@ fn language_guide_example_is_verified() {
     let c = compile(&p, true);
     let mut seen = vec![false; p.rules.len()];
     assert!(sim::scenario(&p, &c, 0, &mut seen).error.is_none());
-    let (t, _, broken) = sim::search(&p, &c, 0, std::time::Duration::from_secs(20));
+    let effort = sim::Effort { time: std::time::Duration::from_secs(20), ticks: u64::MAX, threads: 4 };
+    let (t, _, broken) = sim::search(&p, &c, 0, effort, None);
     assert!(t.is_some() && broken.is_none());
+    // 스레드 하나로 정해진 양만 찾으면 언제나 같은 답이 나온다
+    let once = |known: Option<&sim::Trace>| {
+        let (t, n, _) = sim::search(&p, &c, 0, sim::Effort { ticks: 100_000, threads: 1, ..effort }, known);
+        (t.map(|t| (t.seed, t.show())), n)
+    };
+    assert_eq!(once(None), once(None));
+    // 통하는 기록을 주면 그대로 따라가서 바로 닿는다
+    let t = t.unwrap();
+    let (_, n) = once(Some(&t));
+    assert!(n <= t.len() as u64 + 15, "{n}");
 }
 
 /// 새 프로젝트의 견본도 검증을 통과해야 한다.

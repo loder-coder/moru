@@ -100,25 +100,16 @@ impl Project {
 
     /// 모든 assume: 증명 없이 믿는 것
     pub fn axioms(&self) -> Vec<(Loc, String)> {
-        fn go(b: &[St], out: &mut Vec<(Loc, String)>) {
-            for s in b {
-                match &s.k {
-                    S::Assume(_, why) => out.push((s.loc, why.clone())),
-                    S::If(_, a, b) => {
-                        go(a, out);
-                        go(b, out);
-                    }
-                    S::Match(_, v) => v.iter().for_each(|x| go(&x.1, out)),
-                    S::ForPool { body, .. } | S::ForRange { body, .. } => go(body, out),
-                    S::Spawn(_, _, b) => go(b, out),
-                    _ => {}
-                }
-            }
-        }
         let mut v = vec![];
         let p = &self.p;
         let bodies = p.systems.iter().map(|s| &s.body).chain(p.actions.iter().map(|a| &a.body)).chain([&p.start, &p.draw]);
-        bodies.for_each(|b| go(&b.stmts, &mut v));
+        bodies.for_each(|b| {
+            stmts(&b.stmts, &mut |s| {
+                if let S::Assume(_, why) = &s.k {
+                    v.push((s.loc, why.clone()));
+                }
+            })
+        });
         v
     }
 }
@@ -194,12 +185,14 @@ pub fn verify(pr: &Project, level: Level) -> Verdict {
     let mut goals = vec![];
     if level == Level::Full {
         for (g, d) in p.goals.iter().enumerate() {
-            let known = pr.trace(&d.name).and_then(|t| sim::replay(&c, g, d.within, &t, &mut seen));
-            if let Some(n) = known {
+            let old = pr.trace(&d.name);
+            if let Some(n) = old.as_ref().and_then(|t| sim::replay(&c, g, d.within, t, &mut seen)) {
                 goals.push((d.name.clone(), Some(n), true));
                 continue;
             }
-            let (t, ticks, bad) = sim::search(p, &c, g, Duration::from_secs(30));
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+            let effort = sim::Effort { time: Duration::from_secs(30), ticks: u64::MAX, threads };
+            let (t, ticks, bad) = sim::search(p, &c, g, effort, old.as_ref());
             let stopped = bad.is_some();
             found.extend(bad);
             // 찾은 기록도 검사기(replay)를 통과해야 증거다

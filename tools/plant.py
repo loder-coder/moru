@@ -43,7 +43,8 @@ PLANTS = [
     ("합: 바꾸기 전의 합으로 관계를 적음", "        for (k, b) in ks.iter().zip(&before) {\n            let after = self.term(w, *k, &at);", "        self.reshare(w, &ks);\n        for (k, b) in ks.iter().zip(&before) {\n            let after = self.term(w, *k, &at);"),
     ("합: 본문이 계산 가능한지 안 봄", "        let v = self.ev(w, &a.body);\n        w.facts.truncate(n);", "        self.dry += 1; let v = self.ev(w, &a.body); self.dry -= 1;\n        w.facts.truncate(n);"),
     ("칸: fill 뒤에 쓴 칸을 잊음", "                for (j, x) in w.cells[a].known.clone() {\n                    v = self.choose(w, eq(&j, i), &x, &v);\n                }", "                let _ = &mut v;"),
-    ("칸: 한 갈래만 쓴 칸을 잊음", " && o.cells[a].known.len() == c.known.len())", ")"),
+    ("칸: 한 갈래만 쓴 칸을 잊음", "        for a in 0..w.cells.len() {\n            self.align(&mut outs, a);\n        }\n", ""),
+    ("칸: 갈래를 맞출 때 같은 칸일 수 있음을 잊음", "                    v = self.choose(o, eq(j, i), x, &v);", "                    let _ = (j, x); v = self.choose(o, no(), x, &v);"),
 ]
 
 base = open(os.path.join(src, "src/vc.rs"), encoding="utf-8").read()
@@ -61,6 +62,8 @@ for name, a, b in jobs:
         print("자리를 못 찾음:", name, base.count(a), flush=True)
         continue
     s = base.replace(a, b) if a else base
+    if "한 갈래만" in name:
+        s = s.replace(".filter(|_| o.cells[a].known.len() == c.known.len())", "")
     if "추론한" in name:  # 정식 의무로 다시 증명하는 것까지 함께 빼야 결함이다
         s = s.replace("            for c in &cands {\n                let f = self.cand(&mut h, &entry, c);", "            for c in cands.iter().take(0) {\n                let f = self.cand(&mut h, &entry, c);")
     open(os.path.join(work, "src/vc.rs"), "w", encoding="utf-8", newline="\n").write(s)

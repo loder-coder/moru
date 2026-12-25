@@ -389,6 +389,22 @@ impl E {
     }
 }
 
+/// 안쪽까지 모든 문장
+pub fn stmts<'a>(b: &'a [St], f: &mut dyn FnMut(&'a St)) {
+    for s in b {
+        f(s);
+        match &s.k {
+            S::If(_, a, b) => {
+                stmts(a, f);
+                stmts(b, f);
+            }
+            S::Match(_, v) => v.iter().for_each(|x| stmts(&x.1, f)),
+            S::ForPool { body, .. } | S::ForRange { body, .. } | S::Spawn(_, _, body) => stmts(body, f),
+            _ => {}
+        }
+    }
+}
+
 /// 문장들 속의 모든 식 (keep과 그리기까지)
 pub fn exprs<'a>(b: &'a [St], f: &mut dyn FnMut(&'a E)) {
     for s in b {

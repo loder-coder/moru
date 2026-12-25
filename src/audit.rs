@@ -7,14 +7,26 @@ use crate::diag::Loc;
 use crate::ir::*;
 use crate::sim::{self, Trace};
 use crate::vc;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+
+/// 변이가 들어간 곳
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum At {
+    Start,
+    Fn(usize),
+    Action(usize),
+    System(usize),
+}
 
 struct Mutator {
     left: usize,
     count: usize,
     done: Option<(Loc, String)>,
+    /// 지금 보는 곳. 바꾼 뒤에는 바꾼 곳에 머문다
+    at: At,
 }
 
 impl Mutator {
@@ -128,9 +140,27 @@ impl Mutator {
 
     fn program(&mut self, p: &mut Program) {
         self.block(&mut p.start.stmts);
-        p.fns.iter_mut().for_each(|f| self.expr(&mut f.body));
-        p.actions.iter_mut().for_each(|a| self.block(&mut a.body.stmts));
-        p.systems.iter_mut().for_each(|s| self.block(&mut s.body.stmts));
+        for i in 0..p.fns.len() {
+            if self.enter(At::Fn(i)) {
+                self.expr(&mut p.fns[i].body);
+            }
+        }
+        for i in 0..p.actions.len() {
+            if self.enter(At::Action(i)) {
+                self.block(&mut p.actions[i].body.stmts);
+            }
+        }
+        for i in 0..p.systems.len() {
+            if self.enter(At::System(i)) {
+                self.block(&mut p.systems[i].body.stmts);
+            }
+        }
+    }
+    fn enter(&mut self, at: At) -> bool {
+        if self.done.is_none() {
+            self.at = at;
+        }
+        self.done.is_none()
     }
 }
 
@@ -156,11 +186,71 @@ fn unit_at(p: &Program, at: Loc) -> String {
     all.filter(|x| x.2.file == at.file && x.2 <= at).max_by_key(|x| x.2).map_or("start".into(), |x| format!("{} {}", x.0, x.1))
 }
 
-fn kill(p: &Program, witness: &[Option<Trace>], seconds: u64) -> Option<String> {
-    for u in vc::units(p) {
-        if u == vc::Unit::Draw || u == vc::Unit::Specs {
-            continue;
+/// 문장들이 (건너건너라도) 부르는 fn과 action
+#[derive(Default)]
+struct Calls {
+    fns: BTreeSet<usize>,
+    actions: BTreeSet<usize>,
+}
+
+impl Calls {
+    fn expr(&mut self, p: &Program, e: &E) {
+        let mut found = vec![];
+        e.walk(&mut |x| {
+            if let K::Call(f, _) = x.k {
+                found.push(f);
+            }
+        });
+        for f in found {
+            if self.fns.insert(f) {
+                let d = &p.fns[f];
+                d.requires.iter().chain(&d.ensures).chain([&d.body]).for_each(|e| self.expr(p, e));
+            }
         }
+    }
+    fn block(&mut self, p: &Program, b: &[St]) {
+        exprs(b, &mut |e| self.expr(p, e));
+        stmts(b, &mut |s| {
+            if let S::Do(a, _) = s.k {
+                if self.actions.insert(a) {
+                    p.actions[a].requires.iter().for_each(|e| self.expr(p, e));
+                    self.block(p, &p.actions[a].body.stmts);
+                }
+            }
+        });
+    }
+}
+
+/// 변이의 영향을 받는 단위들. 나머지는 원본에서 이미 증명했고, 증명은 단위마다 따로이므로 다시 보지 않는다.
+fn affected(p: &Program, at: At) -> Vec<vc::Unit> {
+    let mut rules = Calls::default();
+    p.rules.iter().for_each(|r| rules.expr(p, &r.e));
+    let hit = |u: &vc::Unit| {
+        let mut c = Calls::default();
+        match *u {
+            vc::Unit::Start => c.block(p, &p.start.stmts),
+            vc::Unit::System(i) => c.block(p, &p.systems[i].body.stmts),
+            vc::Unit::Fn(i) => {
+                let d = &p.fns[i];
+                d.requires.iter().chain(&d.ensures).chain([&d.body]).for_each(|e| c.expr(p, e));
+            }
+            vc::Unit::Draw | vc::Unit::Specs => return false,
+        }
+        match at {
+            At::Start => *u == vc::Unit::Start,
+            At::System(i) => *u == vc::Unit::System(i),
+            At::Action(a) => c.actions.contains(&a),
+            At::Fn(f) => *u == vc::Unit::Fn(f) || c.fns.contains(&f) || rules.fns.contains(&f),
+        }
+    };
+    vc::units(p).into_iter().filter(hit).collect()
+}
+
+/// 목표 하나를 다시 찾는 데 들이는 틱. 시간이 아니라 양으로 정해 두면 감사 결과가 늘 같다.
+const TICKS: u64 = 300_000;
+
+fn kill(p: &Program, at: At, witness: &[Option<Trace>]) -> Option<String> {
+    for u in affected(p, at) {
         if let Some(o) = vc::verify(p, u, true).into_iter().find(|o| !o.ok()) {
             return Some(match o.rule {
                 Some(r) => format!("rule {r}"),
@@ -177,7 +267,8 @@ fn kill(p: &Program, witness: &[Option<Trace>], seconds: u64) -> Option<String> 
     }
     for (g, d) in p.goals.iter().enumerate() {
         let again = witness[g].as_ref().is_some_and(|t| sim::replay(&c, g, d.within, t, &mut seen).is_some());
-        if !again && sim::search(p, &c, g, Duration::from_secs(seconds)).0.is_none() {
+        let effort = sim::Effort { time: Duration::from_secs(20), ticks: TICKS, threads: 1 };
+        if !again && sim::search(p, &c, g, effort, witness[g].as_ref()).0.is_none() {
             return Some(format!("goal {}", d.name));
         }
     }
@@ -185,7 +276,7 @@ fn kill(p: &Program, witness: &[Option<Trace>], seconds: u64) -> Option<String> 
 }
 
 pub fn audit(p: &Program, witness: &[Option<Trace>], max: usize, progress: impl Fn(usize, usize) + Sync) -> (Vec<Mutant>, usize) {
-    let mut m = Mutator { left: usize::MAX, count: 0, done: None };
+    let mut m = Mutator { left: usize::MAX, count: 0, done: None, at: At::Start };
     m.program(&mut p.clone());
     let total = m.count;
     // 너무 많으면 고르게 뽑는다
@@ -201,10 +292,10 @@ pub fn audit(p: &Program, witness: &[Option<Trace>], max: usize, progress: impl 
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(k) = pick.get(i) else { return };
                     let mut q = p.clone();
-                    let mut m = Mutator { left: *k, count: 0, done: None };
+                    let mut m = Mutator { left: *k, count: 0, done: None, at: At::Start };
                     m.program(&mut q);
                     let (loc, what) = m.done.unwrap();
-                    let killed = kill(&q, witness, 2);
+                    let killed = kill(&q, m.at, witness);
                     out.lock().unwrap().push(Mutant { loc, what, unit: unit_at(p, loc), killed });
                     progress(i + 1, pick.len());
                 })
@@ -214,4 +305,49 @@ pub fn audit(p: &Program, witness: &[Option<Trace>], max: usize, progress: impl 
     let mut v = out.into_inner().unwrap();
     v.sort_by_key(|m| m.loc);
     (v, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 건너뛴 단위는 정말로 변이의 영향을 받지 않는다
+    #[test]
+    fn unaffected_units_stay_proved() {
+        let own = "game \"t\" { screen 64 64 } state { a: int[0 to 9] = 0  b: int[0 to 9] = 0 }
+          fn small(x: int[0 to 9]) -> bool = x < 5
+          fn tiny(x: int[0 to 9]) -> bool = small(x) and x < 3
+          action down() { if a > 0 { a -= 1 } }
+          action twice() { do down()  do down() }
+          system s writes a { if tiny(a) { a += 1 } }
+          system t writes a, b { do twice()  if small(b) { b += 1 } }
+          system u writes b { b = 0 }
+          start { b = 2 } tick { s t u } draw { }";
+        let rules = "intent I \"i\" rule r for I: always tiny(a) or a == 3 rule q for I: always b <= 5";
+        let games = [
+            (own, rules),
+            (include_str!("../template/src/game.moru"), include_str!("../template/spec/spec.moru")),
+        ];
+        let mut skipped = 0;
+        for (src, spec) in games {
+            let p = crate::check::load(&[("src".into(), src.into(), false), ("spec".into(), spec.into(), true)], &Default::default()).1.ok().unwrap();
+            assert!(vc::verify_all(&p).iter().all(|o| o.ok()));
+            let mut m = Mutator { left: usize::MAX, count: 0, done: None, at: At::Start };
+            m.program(&mut p.clone());
+            for left in (0..m.count).step_by(1 + m.count / 90) {
+                let mut q = p.clone();
+                let mut m = Mutator { left, count: 0, done: None, at: At::Start };
+                m.program(&mut q);
+                let near = affected(&q, m.at);
+                assert!(!near.is_empty() || matches!(m.at, At::Fn(_) | At::Action(_)));
+                for u in vc::units(&q) {
+                    if !near.contains(&u) && !matches!(u, vc::Unit::Draw | vc::Unit::Specs) {
+                        skipped += 1;
+                        assert!(vc::verify(&q, u, true).iter().all(|o| o.ok()), "{:?} → {u:?}", m.done);
+                    }
+                }
+            }
+        }
+        assert!(skipped > 200);
+    }
 }

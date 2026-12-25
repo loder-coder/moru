@@ -11,7 +11,7 @@ use std::collections::HashMap;
 pub type Var = u32;
 
 /// Σ aᵢ·xᵢ + c. 항은 변수 번호순이고 계수는 0이 아니다.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Lin {
     pub t: Vec<(Var, i128)>,
     pub c: i128,

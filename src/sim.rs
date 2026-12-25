@@ -8,7 +8,7 @@ use crate::diag::Diag;
 use crate::ir::*;
 use crate::vm::*;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -275,6 +275,14 @@ pub fn replay(c: &Code, g: usize, within: i64, t: &Trace, seen: &mut [bool]) -> 
     Some(n)
 }
 
+/// 목표를 찾는 데 들일 힘. 스레드가 하나이고 시간이 넉넉하면 결과가 언제나 같다.
+#[derive(Clone, Copy)]
+pub struct Effort {
+    pub time: Duration,
+    pub ticks: u64,
+    pub threads: u64,
+}
+
 struct Node {
     /// 후보에서 모두 빠지면 비운다 (경로만 남는다)
     mem: Vec<i64>,
@@ -318,7 +326,8 @@ fn cell(p: &Program, mem: &[i64], score: i64) -> u64 {
 }
 
 /// 목표에 닿는 입력을 찾는다. 유망한 상태와 새로운 상태를 저장해 두고 거기서 이어서 시도한다.
-pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace>, u64, Option<Found>) {
+/// known가 있으면 (예전 코드에서 통하던 기록) 그 길을 먼저 따라가며 갈림길을 잡는다.
+pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Trace>) -> (Option<Trace>, u64, Option<Found>) {
     let (keys, mouse) = used_inputs(p);
     let within = p.goals[g].within as u32;
     let (reach, toward) = c.goals[g];
@@ -326,9 +335,14 @@ pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace
     let total = AtomicU64::new(0);
     let best: Mutex<Option<Trace>> = Mutex::new(None);
     let bad: Mutex<Option<Found>> = Mutex::new(None);
-    let end = Instant::now() + limit;
+    let end = Instant::now() + effort.time;
     let work = |id: u64| {
-        let seed = 1 + id as i64 / 2; // 게임 씨앗도 몇 가지 시도한다
+        let known = known.filter(|_| id == 0);
+        let seed = known.map_or(1 + id as i64 / 2, |t| t.seed); // 게임 씨앗도 몇 가지 시도한다
+        let mut path: VecDeque<(Input, u32)> = VecDeque::new();
+        for (i, n) in known.iter().flat_map(|t| &t.runs) {
+            (0..*n).step_by(15).for_each(|k| path.push_back((*i, (*n - k).min(15))));
+        }
         let mut bot = Bot { rng: Rng(id * 7919 + 13), keys: &keys, mouse, w: p.w, h: p.h };
         let mut vm = Vm::new(c, seed, true);
         let trace_to = |nodes: &[Node], mut i: usize, last: Option<(Input, u32)>| {
@@ -360,8 +374,9 @@ pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace
         let mut index: HashMap<u64, usize> = HashMap::from([(cells[0].key, 0)]);
         // 점수가 가장 높은 칸들
         let mut front: Vec<usize> = vec![0];
-        while !stop.load(Ordering::Relaxed) && Instant::now() < end {
+        while !stop.load(Ordering::Relaxed) && Instant::now() < end && total.load(Ordering::Relaxed) < effort.ticks {
             let from = match bot.rng.below(10) {
+                _ if !path.is_empty() => 0,
                 0..=2 => top[bot.rng.below(top.len().min(12) as u64) as usize],
                 3 => top[bot.rng.below(top.len() as u64) as usize],
                 4 => 0,
@@ -377,11 +392,11 @@ pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace
                     cells[pick].node
                 }
             };
-            let hops = 1 + bot.rng.below(4);
+            let hops = if path.is_empty() { 1 + bot.rng.below(4) as usize } else { path.len() };
             let mut cur = from;
             vm.mem.clone_from(&nodes[from].mem);
             for _ in 0..hops {
-                let (i, n) = bot.segment();
+                let (i, n) = path.pop_front().unwrap_or_else(|| bot.segment());
                 let tick = nodes[cur].tick;
                 let n = n.min(within - tick.min(within));
                 if n == 0 {
@@ -458,9 +473,8 @@ pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace
             }
         }
     };
-    let n = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
     std::thread::scope(|s| {
-        for id in 0..n {
+        for id in 0..effort.threads {
             let work = &work;
             s.spawn(move || work(id));
         }

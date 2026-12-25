@@ -11,8 +11,8 @@ use crate::ir::*;
 use crate::kernel::{self, negate_le, Lin, Var, F};
 use crate::solver::{self, Outcome};
 use serde_json::{Map as JMap, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Instant;
 
 const LIMIT: i128 = 1 << 62;
 
@@ -329,11 +329,15 @@ fn tiles(cells: &[i64], w: usize, win: (usize, usize, usize, usize)) -> Vec<(i64
     out
 }
 
+/// 의무 하나에 들일 계산량. 시간으로 끊으면 바쁜 컴퓨터에서 판정이 달라진다.
+const WORK: u64 = 200_000_000;
+
 struct Vc<'a> {
     p: &'a Program,
     vars: Vec<VarI>,
-    products: HashMap<(Lin, Lin), Lin>,
-    quotients: HashMap<(Lin, Lin), Lin>,
+    // 순서가 있는 표여야 한다. 도는 순서가 실행마다 다르면 판정도 실행마다 달라진다
+    products: BTreeMap<(Lin, Lin), Lin>,
+    quotients: BTreeMap<(Lin, Lin), Lin>,
     reads: Vec<(usize, Lin, Lin, V)>,
     inputs: Vec<(String, V)>,
     old: G,
@@ -398,8 +402,8 @@ impl<'a> Vc<'a> {
         Vc {
             p,
             vars: vec![],
-            products: HashMap::new(),
-            quotients: HashMap::new(),
+            products: BTreeMap::new(),
+            quotients: BTreeMap::new(),
             reads: vec![],
             inputs: vec![],
             old: G { st: vec![], cnt: vec![], sum: vec![] },
@@ -486,7 +490,7 @@ impl<'a> Vc<'a> {
     // ── 증명 ──
     fn prove(&self, facts: &[F], goal: &F) -> Pr {
         let neg = not(goal);
-        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut work = WORK;
         let mut near = HashSet::new();
         let mut unknown = None;
         let mut last = (usize::MAX, false);
@@ -537,10 +541,10 @@ impl<'a> Vc<'a> {
                 }
             }
             let began = Instant::now();
-            let got = solver::refute(&hyps, [300, 2000, 20_000, 20_000][round], deadline);
+            let got = solver::refute(&hyps, [300, 2000, 20_000, 20_000][round], &mut work);
             if std::env::var("MORU_SLOW").is_ok() && began.elapsed().as_millis() > 200 {
                 let r = match &got { Outcome::Proved(_) => "증명", Outcome::Counter(_) => "반례", Outcome::Unknown(w) => w };
-                eprintln!("{:?} {} dry={} round={round} tables={tables} hyps={} {r}", began.elapsed(), self.unit, self.dry, hyps.len());
+                eprintln!("{:?} 계산량 {} {} dry={} round={round} tables={tables} hyps={} {r}", began.elapsed(), WORK - work, self.unit, self.dry, hyps.len());
             }
             match got {
                 Outcome::Proved(proof) => match kernel::check(&hyps, &proof) {
@@ -781,7 +785,7 @@ impl<'a> Vc<'a> {
         if b.t.is_empty() {
             return scale(a, b.c);
         }
-        let key = if format!("{a:?}") <= format!("{b:?}") { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+        let key = if a <= b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
         if let Some(v) = self.products.get(&key) {
             return v.clone();
         }
@@ -1840,6 +1844,29 @@ impl<'a> Vc<'a> {
     }
 
     /// 갈라진 경로들을 합친다. 값이 다르면 새 변수를 두고, 어느 경로인지에 따라 값을 정한다.
+    /// 갈래마다 아는 칸이 다르면 맞춘다. 나머지 칸의 값을 아는 갈래에서는 어느 칸이든 값을 말할 수 있다.
+    fn align(&mut self, outs: &mut [W], a: usize) {
+        let mut keys: Vec<Lin> = vec![];
+        for (i, _) in outs.iter().flat_map(|o| &o.cells[a].known) {
+            if !keys.contains(i) {
+                keys.push(i.clone());
+            }
+        }
+        if keys.len() > 8 || outs.iter().any(|o| o.cells[a].rest.is_none()) {
+            return;
+        }
+        for o in outs {
+            let Cells { known, rest } = o.cells[a].clone();
+            for i in keys.iter().filter(|i| !known.iter().any(|x| x.0 == **i)) {
+                let mut v = rest.clone().unwrap();
+                for (j, x) in &known {
+                    v = self.choose(o, eq(j, i), x, &v);
+                }
+                o.cells[a].known.push((i.clone(), v));
+            }
+        }
+    }
+
     fn join(&mut self, w: &mut W, mut outs: Vec<W>) {
         if outs.len() == 1 {
             *w = outs.pop().unwrap();
@@ -1848,6 +1875,9 @@ impl<'a> Vc<'a> {
         if outs.is_empty() {
             w.facts.push(no());
             return;
+        }
+        for a in 0..w.cells.len() {
+            self.align(&mut outs, a);
         }
         let n = w.facts.len();
         let mut extra: Vec<Vec<F>> = outs.iter_mut().map(|o| o.facts.split_off(n)).collect();
@@ -1910,9 +1940,8 @@ impl<'a> Vc<'a> {
                     c.known.push((i.clone(), m(self, vs)));
                 }
             }
-            if outs.iter().all(|o| o.cells[a].rest == outs[0].cells[a].rest && o.cells[a].known.len() == c.known.len()) {
-                c.rest = outs[0].cells[a].rest.clone();
-            }
+            let rests: Option<Vec<V>> = outs.iter().map(|o| o.cells[a].rest.clone().filter(|_| o.cells[a].known.len() == c.known.len())).collect();
+            c.rest = rests.map(|v| m(self, v));
             w.cells[a] = c;
         }
         w.facts.push(or(extra.into_iter().map(and).collect()));

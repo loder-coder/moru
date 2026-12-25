@@ -5,7 +5,6 @@
 use crate::kernel::{negate_le, tighten, Lin, Proof, Var, F};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Rat {
@@ -101,6 +100,8 @@ struct Simplex {
     /// 구조 변수면 Some(이름)
     origin: Vec<Option<Var>>,
     trail: Vec<(usize, bool, Option<Bound>)>,
+    /// 지금까지 계산한 칸의 수
+    work: u64,
 }
 
 impl Simplex {
@@ -235,6 +236,7 @@ impl Simplex {
         // x_r = Σ a_j x_j  →  x_c = x_r/a_c - Σ_{j≠c} (a_j/a_c) x_j
         let mut row = std::mem::take(&mut self.rows[r]);
         let a = row[c];
+        self.work += row.len() as u64;
         for (j, x) in row.iter_mut().enumerate() {
             if j == c {
                 *x = Rat::int(1).div(a)?;
@@ -250,6 +252,7 @@ impl Simplex {
             if k.zero() {
                 continue;
             }
+            self.work += row.len() as u64;
             for j in 0..row.len() {
                 if j == c {
                     self.rows[i][j] = k.mul(row[j])?;
@@ -271,6 +274,7 @@ impl Simplex {
         loop {
             // 블랜드 규칙: 가장 작은 번호부터 (무한 반복 방지)
             let mut worst: Option<(usize, usize, bool)> = None;
+            self.work += self.rows.len() as u64;
             for r in 0..self.rows.len() {
                 let x = self.row_var[r];
                 if worst.is_some_and(|w| w.0 < x) {
@@ -353,7 +357,8 @@ struct Search {
     next: u32,
     nodes: usize,
     limit: usize,
-    deadline: Instant,
+    /// 더 써도 되는 계산량
+    work: u64,
 }
 
 fn to_farkas(why: Farkas) -> R<(Proof, Vec<u32>)> {
@@ -471,8 +476,8 @@ impl Search {
         if self.nodes > self.limit {
             return Ok(Res::Unknown("탐색 한도 초과"));
         }
-        if self.nodes % 16 == 0 && Instant::now() > self.deadline {
-            return Ok(Res::Unknown("시간 한도 초과"));
+        if self.sx.work > self.work {
+            return Ok(Res::Unknown("계산량 한도 초과"));
         }
         if let Some(w) = self.sx.check()? {
             let (p, used) = to_farkas(w)?;
@@ -570,27 +575,35 @@ impl Search {
     }
 }
 
-/// 가정들이 모순임을 보이거나, 모두 만족하는 정수 값을 찾는다.
-pub fn refute(hyps: &[F], limit: usize, deadline: Instant) -> Outcome {
-    let mut s = Search { sx: Simplex::default(), ors: vec![], next: 0, nodes: 0, limit, deadline };
-    let mut hit = None;
-    for h in hyps {
-        match s.add(h) {
-            Ok(Some(p)) if hit.is_none() => hit = Some(p),
-            Ok(_) => {}
-            Err(_) => return Outcome::Unknown("수가 너무 커짐"),
+/// 가정들이 모순임을 보이거나, 모두 만족하는 정수 값을 찾는다. 쓴 계산량만큼 work를 줄인다.
+pub fn refute(hyps: &[F], limit: usize, work: &mut u64) -> Outcome {
+    let mut s = Search { sx: Simplex::default(), ors: vec![], next: 0, nodes: 0, limit, work: *work };
+    let out = s.run(hyps);
+    *work = work.saturating_sub(s.sx.work);
+    out
+}
+
+impl Search {
+    fn run(&mut self, hyps: &[F]) -> Outcome {
+        let mut hit = None;
+        for h in hyps {
+            match self.add(h) {
+                Ok(Some(p)) if hit.is_none() => hit = Some(p),
+                Ok(_) => {}
+                Err(_) => return Outcome::Unknown("수가 너무 커짐"),
+            }
         }
-    }
-    if let Some((p, _)) = hit {
-        return Outcome::Proved(p);
-    }
-    match s.solve() {
-        Ok(Res::Closed(p, _)) => Outcome::Proved(p),
-        Ok(Res::Sat) => {
-            Outcome::Counter(s.sx.vars.iter().map(|v| (*v, s.sx.val[s.sx.names[v]].n)).collect())
+        if let Some((p, _)) = hit {
+            return Outcome::Proved(p);
         }
-        Ok(Res::Unknown(w)) => Outcome::Unknown(w),
-        Err(_) => Outcome::Unknown("수가 너무 커짐"),
+        match self.solve() {
+            Ok(Res::Closed(p, _)) => Outcome::Proved(p),
+            Ok(Res::Sat) => {
+                Outcome::Counter(self.sx.vars.iter().map(|v| (*v, self.sx.val[self.sx.names[v]].n)).collect())
+            }
+            Ok(Res::Unknown(w)) => Outcome::Unknown(w),
+            Err(_) => Outcome::Unknown("수가 너무 커짐"),
+        }
     }
 }
 
@@ -598,7 +611,6 @@ pub fn refute(hyps: &[F], limit: usize, deadline: Instant) -> Outcome {
 mod tests {
     use super::*;
     use crate::kernel;
-    use std::time::Duration;
 
     struct Rng(u64);
     impl Rng {
@@ -653,7 +665,7 @@ mod tests {
                     break;
                 }
             }
-            match refute(&hyps, 100_000, Instant::now() + Duration::from_secs(20)) {
+            match refute(&hyps, 100_000, &mut 1_000_000_000) {
                 Outcome::Proved(p) => {
                     assert!(!sat, "거짓 증명");
                     kernel::check(&hyps, &p).expect("커널이 증명서를 거부");
