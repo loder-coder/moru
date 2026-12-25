@@ -16,8 +16,14 @@ fn program(src: &str, spec: &str) -> Program {
 }
 
 /// 증명되지 않은 의무의 코드들
+/// 증명되지 않은 의무들. 한도에 걸려 끝난 것은 결론이 아니므로 시험으로 치지 않는다:
+/// 검증기가 틀려도 똑같이 "증명 못 함"으로 보여서 시험이 헛돈다.
 fn failures(src: &str, spec: &str) -> Vec<&'static str> {
-    let mut v: Vec<_> = vc::verify_all(&program(src, spec)).iter().filter(|o| !o.ok()).map(|o| o.code).collect();
+    let all = vc::verify_all(&program(src, spec));
+    for o in &all {
+        assert!(!matches!(o.status, vc::Status::Unknown(_)), "한도에 걸린 시험: {} {}\n{src}", o.code, o.what);
+    }
+    let mut v: Vec<_> = all.iter().filter(|o| !o.ok()).map(|o| o.code).collect();
     v.sort();
     v
 }
@@ -341,14 +347,19 @@ fn step_rules_see_old_cells() {
 /// 어느 칸인지 모르는 쓰기가 많으면 오래된 것부터 잊는다. 잊은 칸에 대해 안다고 하면 안 된다.
 #[test]
 fn many_unknown_writes_are_not_forgotten_wrongly() {
-    let n = 12;
-    let lets: String = (0..n).map(|i| format!("let i{i} = rand(0 to 99)  a[i{i}] = 1 ")).collect();
-    let others = (1..n).map(|i| format!("i0 == i{i}")).collect::<Vec<_>>().join(" or ");
-    let s = |first: &str, check: &str| format!("array a[100]: int[0 to 1] = 0 system s writes a, random {{ {first} {lets} assert {others} or {check} }} tick {{ s }}");
-    for first in ["", "fill a = 0"] {
-        assert_eq!(failures(&s(first, "a[i0] == 0"), ""), ["V09"], "{first}");
+    // i0 보다 뒤의 칸만 더 쓴다. 갈래가 없어서, 틀린 것을 믿는다면 한도에 걸리지 않고 증명해 버린다
+    let s = |n: usize, first: &str, check: &str| {
+        let more: String = (1..n).map(|i| format!("let i{i} = rand(0 to 99)  a[i{i}] = 1 ")).collect();
+        let others = (1..n).map(|i| format!("i0 >= i{i}")).collect::<Vec<_>>().join(" or ");
+        format!("array a[100]: int[0 to 1] = 0 system s writes a, random {{ let i0 = rand(0 to 99) {first} {more} assert {others} or {check} }} tick {{ s }}")
+    };
+    for (first, right, wrong) in [
+        ("fill a = 0  a[i0] = 1", "a[i0] == 1", "a[i0] == 0"),
+        ("let was = a[i0]  a[i0] = 1 - was", "a[i0] == 1 - was", "a[i0] == was"),
+    ] {
+        assert!(failures(&s(6, first, right), "").is_empty(), "{first}"); // 이 꼴의 물음이 풀이기의 힘이 닿는 곳인지
+        assert_eq!(failures(&s(12, first, wrong), ""), ["V09"], "{first}");
     }
-    assert!(failures(&s("fill a = 0", "a[i11] == 1"), "").is_empty());
 }
 
 /// 채운 뒤 한 갈래에서만 바꾼 칸은, 합친 뒤에 값을 안다고 하면 안 된다.
