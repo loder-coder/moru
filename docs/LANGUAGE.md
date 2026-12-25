@@ -6,7 +6,8 @@
 
 - 수는 정수뿐이고 모든 저장 값에 범위가 있다. 소수가 필요하면 단위를 쪼갠다(위치를 1/16 픽셀로).
 - `to` 는 언제나 끝 값을 **포함**한다. `int[0 to 3]`, `for i in 0 to 9`, `rand(1 to 6)`.
-- 이름은 종류를 막론하고 전체에서 하나뿐이다. 가리기(shadowing)는 오류다.
+- 이름은 종류를 막론하고 전체에서 하나뿐이다. 가리기(shadowing)는 오류다. 지역 이름(매개변수, let, var, 도는 변수)은 그 안에서만 살므로 다른 fn이나 system에서 또 써도 되지만, 전역 이름과 같을 수는 없다.
+- 예약어는 이름으로 쓸 수 없다: 선언과 문장에 나오는 낱말 전부, 특히 `to in any old when play music save start draw tick data map` 과 그리기 명령.
 - 재귀, while, 전역 부작용, null, 예외, 부동소수점, 암묵적 형변환이 없다. 모든 틱은 반드시 끝난다.
 - 세미콜론과 줄바꿈은 의미가 없다. 주석은 `//`.
 
@@ -67,7 +68,7 @@ fn low(y: int[-16 to 240]) -> bool = y >= 200                             // 순
 fn heal(h: int[0 to 3]) -> int[0 to 3] requires h > 0 ensures result >= h = min(h + 1, 3)
 
 action hurt_player(n: int[1 to 3]) requires mode == Mode.Play {           // 상태를 바꾸는 묶음
-  hp = max(hp - n, 0)
+  hp = max(hp - n, 0)                                                     // ensures는 fn에만 있다. 여기서는 assert
   if hp == 0 { mode = Mode.Over }
 }
 
@@ -119,13 +120,13 @@ draw {
 
 | 문장 | 뜻 |
 |---|---|
-| `let a = 식` / `var a: int[0 to 9] = 식` | 못 바꾸는 / 바꿀 수 있는 지역 이름 |
+| `let a = 식` / `var a: int[0 to 9] = 식` | 못 바꾸는 / 바꿀 수 있는 지역 이름. var에는 타입이 꼭 있어야 한다 |
 | `x = 식` `x += 식` `x -= 식` | 대상: state, var, 원소 필드, array 칸 |
 | `if c { } else if c { } else { }` | |
 | `match mode { Mode.A => { } Mode.B, Mode.C => { } }` | enum만. 모든 갈래를 적는다 |
 | `for f in foes { }` | 살아 있는 원소마다 |
 | `for i in 0 to 9 { }` | |
-| `for ... keep 조건 { }` | 반복 전과 매 바퀴 끝에 참인 조건 (증명에 필요할 때만) |
+| `for ... keep 조건 { }` | 반복 전과 매 바퀴 끝에 참인 조건 (증명에 필요할 때만). 도는 변수는 못 쓴다 |
 | `spawn foes { x: 1, y: 2 } else { }` | 모든 필드를 적는다. else는 풀이 가득 찼을 때 |
 | `kill f` / `clear foes` / `fill board = 0` | 원소 제거 / 풀 비우기 / 배열 채우기 |
 | `do 이름(인자)` / `play 소리` | |
@@ -137,7 +138,7 @@ draw {
 
 - `+ - * / %` (`/` 는 내림, 나누는 수는 1 이상이어야 함) · `== != < <= > >=` (이어 쓰기 불가) · `not and or implies` (단락 평가) · `if c then a else b`
 - `abs(x) min(a,b) max(a,b) clamp(x,lo,hi)` · `overlap(ax,ay,aw,ah, bx,by,bw,bh)` 두 사각형이 겹치는가
-- `rand(lo to hi)`: system/action/start의 let, 대입, spawn 값에서만
+- `rand(lo to hi)`: system/action/start의 let, var, 대입, spawn 값에서만
 - 모아 세기: `count(f in foes: 조건)` `any(..)` `all(..)` `sum(f in foes: 정수식)`. 배열은 첨자로: `count(i in 0 to len(board) - 1: board[i] > 0)`. 범위의 끝은 상수. `count(foes)` 는 살아 있는 수
 - `len(배열)` · `width(맵 또는 스프라이트)` `height(..)`
 - 원소: `f.필드`, `f.alive`, `f.id`(자리 번호. 같은 풀끼리 비교할 때 `a.id != b.id`)
@@ -168,19 +169,19 @@ scenario start_game for LIFE {
   hold Key.Left, Key.A for 30
   mouse (100, 50)
   wait 10
-  expect mode == Mode.Play and hp == 3
+  expect mode == Mode.Play and hp == 3 and playing(theme)
   restart                      // 껐다 켠다. save만 남는다
   expect mode == Mode.Title and best > 0
 }
 ```
 
-`within`, `for`, `wait` 의 수에는 상수식도 쓸 수 있다(`hold Key.A for 2 * RELOAD`).
+규칙 하나가 여러 의도를 맡아도 된다: `rule r for LIFE, FUN: ...`. `playing(음악)` 은 scenario에서만 쓴다. `within`, `for`, `wait` 의 수에는 상수식도 쓸 수 있다(`hold Key.A for 2 * RELOAD`).
 
 | 종류 | 보증 | 방법 |
 |---|---|---|
 | 타입 범위, 첨자, 나눗셈, 이중 kill | 모든 입력에서 언제나 | 증명 |
 | `rule always` | start 뒤와 **모든 system이 끝날 때마다** 참 | 증명 (귀납) |
-| `rule step` | system 하나의 전후. `old(x)` 는 그 system 시작 때 값 | 증명 |
+| `rule step` | system 하나의 전후. `old(식)` 은 그 system 시작 때 값. `old(a[i])` 처럼 배열의 칸도 된다 | 증명 |
 | `rule each` | 풀의 살아 있는 모든 원소에 대해 always | 증명 (array의 칸을 직접 읽지는 못함) |
 | `goal reach` | 그런 상태에 닿는 입력이 실제로 있음 | 기록을 찾아 재생으로 확인 |
 | `scenario` | 정해진 입력의 결과 | 실행 |
@@ -188,8 +189,9 @@ scenario start_game for LIFE {
 ## 증명기가 아는 것과 모르는 것
 
 - system은 하나씩 따로 증명된다. 시작 상태는 "타입 범위와 always/each 규칙을 만족하는 **임의의** 상태"다. 실제로는 불가능한 상태가 반례로 나오면 그것을 막는 always 규칙을 더한다.
+- 앞 system이 이미 처리한 일도 모른다. `tick { move steer }` 에서 move가 언제나 `moving` 을 끈다 해도 steer의 시작 상태에는 `moving == true` 가 있다. `when ... and not moving` 으로 적거나 규칙으로 막는다.
 - 함께 바뀌어야 하는 값(hp와 mode)은 같은 system에서 바꾼다.
-- 반복은 불변식을 자동으로 찾는다: always/step/each 규칙, 값이 늘기만/줄기만 함. 그보다 복잡하면 `keep` 을 적는다.
+- 반복은 불변식을 자동으로 찾는다: always/step/each 규칙, 값이 늘기만/줄기만 함, 반복 전에 읽은 배열 칸이 그대로임. 그보다 복잡하면 `keep` 을 적는다. "지금까지 본 칸은 모두 ~이다"는 적을 수 없다.
 - array와 풀 전체에 대한 사실은 모아 세기로 적는다: `always gems == count(i in 0 to 299: taken[i])`, `always all(i in 0 to 9: a[i] <= limit)`, `always any(f in foes: f.boss) implies mode == Mode.Boss`. 칸 하나, 원소 하나가 바뀔 때마다 증명기가 그 값을 따라간다. 규칙으로 적지 않은 관계는 다음 system에서 잊는다.
 - 규칙의 모아 세기는 본문이 **도는 자리 하나와 전역 값**만 읽어야 한다. `a[i]` 는 되고 `a[i + 1]`(이웃끼리의 비교, 정렬)은 E030이다. 그런 성질은 scenario로 확인한다.
 - data와 map의 내용은 정확히 안다. 풀의 두 원소 사이의 관계("서로 겹치지 않는다")는 규칙으로 적을 수 없다.

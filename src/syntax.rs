@@ -640,6 +640,10 @@ impl Parser {
             }
             "var" => {
                 self.next();
+                if matches!(&self.t[self.i + 1].0, Tok::P("=")) {
+                    let n = self.name()?;
+                    return Err(Diag::new("E002", loc, format!("var `{n}` 에 타입이 없음")).hint(format!("바뀌는 값은 범위가 계약이다: `var {n}: int[0 to 9] = ..`, `var {n}: bool = false`. 바뀌지 않으면 `let {n} = ..`")));
+                }
                 let p = self.param()?;
                 self.want("=")?;
                 SX::Var(p.name, p.ty, self.expr()?)
@@ -999,6 +1003,9 @@ impl Parser {
                 let mut requires = vec![];
                 while self.eat("requires") {
                     requires.push(self.expr()?);
+                }
+                if self.kw("ensures") {
+                    return Err(Diag::new("E002", self.loc(), "action 에는 ensures 가 없음").hint("action 은 부르는 자리마다 본문을 펼쳐 증명하므로 필요 없다. 보장할 것이 있으면 본문 끝에 assert 로 적는다"));
                 }
                 Item::Action { name, params, requires, body: self.block()? }
             }

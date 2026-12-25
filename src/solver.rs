@@ -359,6 +359,9 @@ struct Search {
     limit: usize,
     /// 더 써도 되는 계산량
     work: u64,
+    /// ors의 자리마다, 나눈 것이 모순에 실제로 쓰인 정도. 자주 쓰인 것부터 나누면 헛된 갈래가 준다
+    heat: Vec<f64>,
+    step: f64,
 }
 
 fn to_farkas(why: Farkas) -> R<(Proof, Vec<u32>)> {
@@ -484,6 +487,7 @@ impl Search {
             return Ok(Res::Closed(p, used));
         }
         let mut best: Option<(usize, usize)> = None;
+        self.heat.resize(self.ors.len().max(self.heat.len()), 0.0);
         for i in 0..self.ors.len() {
             // 나눈 Or는 갈래의 가정들이 대신한다
             let mut sat = self.ors[i].2;
@@ -497,7 +501,8 @@ impl Search {
                 continue;
             }
             let open = self.ors[i].1.iter().filter(|b| !self.hopeless(b)).count();
-            if best.is_none_or(|b| open < b.0) {
+            let better = |b: (usize, usize)| open <= 1 || (self.heat[i] / open as f64, b.0) > (self.heat[b.1] / b.0 as f64, open);
+            if best.is_none_or(better) {
                 best = Some((open, i));
                 if open <= 1 {
                     break;
@@ -515,6 +520,12 @@ impl Search {
                         if !u.iter().any(|x| (base..end).contains(x)) {
                             self.ors[i].2 = false;
                             return Ok(Res::Closed(p, u)); // 이 갈래와 무관한 모순
+                        }
+                        self.heat[i] += self.step;
+                        self.step *= 1.02;
+                        if self.step > 1e100 {
+                            self.heat.iter_mut().for_each(|h| *h *= 1e-100);
+                            self.step *= 1e-100;
                         }
                         used.extend(u.into_iter().filter(|x| !(base..end).contains(x)));
                         proofs.push((base, p));
@@ -577,7 +588,7 @@ impl Search {
 
 /// 가정들이 모순임을 보이거나, 모두 만족하는 정수 값을 찾는다. 쓴 계산량만큼 work를 줄인다.
 pub fn refute(hyps: &[F], limit: usize, work: &mut u64) -> Outcome {
-    let mut s = Search { sx: Simplex::default(), ors: vec![], next: 0, nodes: 0, limit, work: *work };
+    let mut s = Search { sx: Simplex::default(), ors: vec![], next: 0, nodes: 0, limit, work: *work, heat: vec![], step: 1.0 };
     let out = s.run(hyps);
     *work = work.saturating_sub(s.sx.work);
     out

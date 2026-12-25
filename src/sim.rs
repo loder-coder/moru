@@ -205,6 +205,7 @@ pub fn scenario(p: &Program, c: &Code, i: usize, seen: &mut [bool]) -> Scenario 
     let mut t = Trace { seed, ..Default::default() };
     let mut mouse = (0, 0);
     let mut k = 0;
+    let mut before = 0; // restart 전까지의 틱
     let mut error = None;
     let result = (|| -> Result<(), Violation> {
         vm.begin()?;
@@ -232,6 +233,7 @@ pub fn scenario(p: &Program, c: &Code, i: usize, seen: &mut [bool]) -> Scenario 
                     again.load(&saves);
                     again.seen.clone_from(&vm.seen);
                     vm = again;
+                    before += t.len();
                     t = Trace { seed, saves, runs: vec![] };
                     vm.begin()?;
                 }
@@ -250,7 +252,7 @@ pub fn scenario(p: &Program, c: &Code, i: usize, seen: &mut [bool]) -> Scenario 
         Ok(())
     })();
     seen.iter_mut().zip(&vm.seen).for_each(|(a, b)| *a |= b);
-    let ticks = t.len();
+    let ticks = before + t.len();
     let found = result.err().map(|v| Found { v, trace: t });
     if let Some(f) = &found {
         let mut d = Diag::new("S02", s.loc, format!("scenario `{}` 도중 {}", s.name, f.v.what));
@@ -281,6 +283,14 @@ pub struct Effort {
     pub time: Duration,
     pub ticks: u64,
     pub threads: u64,
+}
+
+pub struct Search {
+    pub trace: Option<Trace>,
+    pub ticks: u64,
+    pub broken: Option<Found>,
+    /// toward 의 (처음 값, 가장 컸던 값)
+    pub near: Option<(i64, i64)>,
 }
 
 struct Node {
@@ -327,7 +337,7 @@ fn cell(p: &Program, mem: &[i64], score: i64) -> u64 {
 
 /// 목표에 닿는 입력을 찾는다. 유망한 상태와 새로운 상태를 저장해 두고 거기서 이어서 시도한다.
 /// known가 있으면 (예전 코드에서 통하던 기록) 그 길을 먼저 따라가며 갈림길을 잡는다.
-pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Trace>) -> (Option<Trace>, u64, Option<Found>) {
+pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Trace>) -> Search {
     let (keys, mouse) = used_inputs(p);
     let within = p.goals[g].within as u32;
     let (reach, toward) = c.goals[g];
@@ -335,6 +345,7 @@ pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Tr
     let total = AtomicU64::new(0);
     let best: Mutex<Option<Trace>> = Mutex::new(None);
     let bad: Mutex<Option<Found>> = Mutex::new(None);
+    let high = Mutex::new((i64::MIN, i64::MIN));
     let end = Instant::now() + effort.time;
     let work = |id: u64| {
         let known = known.filter(|_| id == 0);
@@ -365,6 +376,7 @@ pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Tr
         }
         let score = |vm: &mut Vm| toward.map_or(0, |f| vm.eval(f).unwrap_or(i64::MIN));
         let s0 = score(&mut vm);
+        high.lock().unwrap().0 = s0;
         // 처음 상태(0번)는 top, cells에 더해 하나를 더 세어 언제나 남긴다
         let mut nodes = vec![Node { mem: vm.mem.clone(), uses: 3, score: s0, tick: 0, parent: 0, seg: (Input::default(), 0) }];
         // 점수가 높은 순으로 유지하는 후보들
@@ -374,6 +386,7 @@ pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Tr
         let mut index: HashMap<u64, usize> = HashMap::from([(cells[0].key, 0)]);
         // 점수가 가장 높은 칸들
         let mut front: Vec<usize> = vec![0];
+        let mut top_score = i64::MIN;
         while !stop.load(Ordering::Relaxed) && Instant::now() < end && total.load(Ordering::Relaxed) < effort.ticks {
             let from = match bot.rng.below(10) {
                 _ if !path.is_empty() => 0,
@@ -420,6 +433,11 @@ pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Tr
                 }
                 total.fetch_add(n as u64, Ordering::Relaxed);
                 let sc = score(&mut vm);
+                if sc > top_score {
+                    top_score = sc;
+                    let mut h = high.lock().unwrap();
+                    h.1 = h.1.max(sc);
+                }
                 nodes.push(Node { mem: vm.mem.clone(), uses: 1, score: sc, tick: tick + n, parent: cur, seg: (i, n) });
                 cur = nodes.len() - 1;
                 if toward.is_some() {
@@ -479,7 +497,8 @@ pub fn search(p: &Program, c: &Code, g: usize, effort: Effort, known: Option<&Tr
             s.spawn(move || work(id));
         }
     });
-    (best.into_inner().unwrap(), total.into_inner(), bad.into_inner().unwrap())
+    let near = toward.map(|_| high.into_inner().unwrap());
+    Search { trace: best.into_inner().unwrap(), ticks: total.into_inner(), broken: bad.into_inner().unwrap(), near }
 }
 
 /// 무작위 입력으로 모든 검사를 실제로 돌려 본다.

@@ -58,6 +58,8 @@ pub enum K {
     Map(usize, Box<E>, Box<E>),
     Count(usize),
     Held(u8),
+    /// 지금 흐르는 배경 음악이 이것인가. scenario 에서만 쓴다
+    Playing(usize),
     Pressed(u8),
     MouseX,
     MouseY,
@@ -496,7 +498,7 @@ impl Program {
             },
             K::Agg(_) => Err("집계 안에 집계가 있음"),
             K::Old(_) => Err("집계 안에 old 가 있음. old(count(...)) 처럼 밖에 쓴다"),
-            K::Held(_) | K::Pressed(_) | K::MouseX | K::MouseY | K::Rand(..) => Err("입력이나 난수를 읽음"),
+            K::Held(_) | K::Pressed(_) | K::Playing(_) | K::MouseX | K::MouseY | K::Rand(..) => Err("입력이나 난수를 읽음"),
             K::Call(f, args) => {
                 args.iter().try_for_each(go)?;
                 // 첨자를 그대로 넘긴 매개변수는 fn 안에서도 첨자다
@@ -523,7 +525,7 @@ impl Program {
                 let inner: Vec<bool> = args.iter().map(|x| matches!(x.k, K::Local(i) if same.get(i) == Some(&true))).collect();
                 self.inside(&self.fns[*f].body, &inner, ranged)
             }
-            K::Old(_) | K::Held(_) | K::Pressed(_) | K::MouseX | K::MouseY | K::Rand(..) => Err("입력이나 난수를 읽음"),
+            K::Old(_) | K::Held(_) | K::Pressed(_) | K::Playing(_) | K::MouseX | K::MouseY | K::Rand(..) => Err("입력이나 난수를 읽음"),
             K::Arr(_, a) | K::Not(a) | K::Neg(a) | K::Abs(a) => go(a),
             K::Map(_, a, b) | K::Bin(_, a, b) | K::Min(a, b) | K::Max(a, b) => go(a).and_then(|_| go(b)),
             K::If(a, b, c) => go(a).and_then(|_| go(b)).and_then(|_| go(c)),

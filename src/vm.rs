@@ -199,6 +199,7 @@ impl<'c> Vm<'c> {
                         pc = t as usize;
                     }
                 }
+                I::Playing(d, m) => r!(d) = (self.music == Some(m)) as i64,
                 I::Held(d, k) => r!(d) = self.mem[KEYS_NOW] >> k & 1,
                 I::Pressed(d, k) => r!(d) = (self.mem[KEYS_NOW] & !self.mem[PREV]) >> k & 1,
                 I::Rand(d, a, b) => {

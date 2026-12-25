@@ -16,7 +16,7 @@ AI가 쓰고, 기계가 검수하고, 사람은 **의도와 규칙만** 읽는 2
 ## 써 보기
 
 ```
-cargo build --release              # target/release/moru.exe
+cargo install --path .             # moru 를 어디서나 쓸 수 있게 설치
 
 moru new mygame                    # AI용 안내(.claude/skills/moru)까지 들어 있는 새 프로젝트
 moru run mygame                    # 창에서 플레이
@@ -28,7 +28,13 @@ moru build mygame -o mygame.exe    # 파일 하나짜리 배포판
 
 새 프로젝트 폴더에서 Claude Code를 열고 원하는 게임을 말하면 된다. AI는 `SKILL.md` 의 순서를 따른다.
 
-예제 `examples/cave` 는 맵과 배열을 쓰는 점프 게임이다. `moru run examples/cave --replay can_clear` 로 기계가 찾아낸 클리어 영상을 볼 수 있다.
+`moru new` 는 AI가 스스로 승인하지 못하게 하는 Claude Code 설정과 git 저장소도 함께 만든다. `spec.lock` 의 변경 기록이 곧 "언제 무엇을 승인했는가"다.
+
+예제 `examples/cave` 는 맵과 배열을 쓰는 점프 게임이다. `moru run examples/cave --replay can_clear` 로 기계가 찾아낸 클리어 영상을 볼 수 있다. `examples/bricks` 는 마우스로 하는 벽돌 깨기다.
+
+## 게임에 쓸 수 있는 것
+
+스프라이트(글자 그림 또는 PNG), 맵, 도형, 한글 글자 · 효과음과 배경 음악(악보를 글자로 적는다) · 키보드, 마우스, 게임패드 · 꺼도 남는 값(`save`). 모두 언어 안에 있고 다른 도구가 필요 없다.
 
 ## 무엇이 다른가
 

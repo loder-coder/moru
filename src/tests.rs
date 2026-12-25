@@ -313,6 +313,44 @@ fn fill_adds_up_place_by_place() {
     assert_eq!(rule("n == sum(i in 0 to 3: a[i])"), ["V10"]);
 }
 
+/// step 규칙의 old(배열[칸]) 은 system이 시작할 때 그 칸의 값이다.
+#[test]
+fn step_rules_see_old_cells() {
+    let s = |body: &str| {
+        format!("array a[10]: int[0 to 5] = 0 state {{ k: int[0 to 9] = 0  n: int[0 to 9] = 0 }} system s writes n {{ n = 1 }} system t writes a, k {{ k = (k + 1) % 10  {body} }} tick {{ s t }}")
+    };
+    let up = "if a[k] < 5 { a[k] += 1 }";
+    let all = "for i in 0 to 9 { if a[i] > 1 { a[i] -= 1 } }";
+    let check = |body: &str, r: &str| {
+        let mut v = failures(&s(body), &format!("intent I \"i\"\nrule r for I: step {r}\n"));
+        v.dedup(); // 두 system이 함께 어길 수 있다
+        v
+    };
+    for ok in ["old(a[3]) == old(a[3])", "a[3] >= old(a[3])", "a[3] <= old(a[3]) + 1", "a[old(k)] >= old(a[k])", "old(a[3]) == 5 implies a[3] == 5", "a[3] == old(a[3]) or k == 3"] {
+        assert!(check(up, ok).is_empty(), "{ok}");
+    }
+    for bad in ["a[3] == old(a[3])", "a[k] >= old(a[k])", "a[k] == old(a[k])", "a[3] > old(a[3]) or k != 3", "a[k] >= old(a[3])"] {
+        assert_eq!(check(up, bad), ["V11"], "{bad}");
+    }
+    // 반복이 모든 칸을 훑어도, 반복 전에 알던 칸이 그대로라는 것은 스스로 찾는다
+    assert!(check(&format!("if a[2] == 0 {{ {all}  assert a[2] == 0 }}"), "old(a[2]) == 0 implies a[2] == 0").is_empty());
+    assert_eq!(check(&format!("if a[2] == 3 {{ {all}  assert a[2] == 3 }}"), "n >= old(n) - 9"), ["V09"]);
+    assert_eq!(check(all, "a[2] == old(a[2])"), ["V11"]);
+}
+
+/// 어느 칸인지 모르는 쓰기가 많으면 오래된 것부터 잊는다. 잊은 칸에 대해 안다고 하면 안 된다.
+#[test]
+fn many_unknown_writes_are_not_forgotten_wrongly() {
+    let n = 12;
+    let lets: String = (0..n).map(|i| format!("let i{i} = rand(0 to 99)  a[i{i}] = 1 ")).collect();
+    let others = (1..n).map(|i| format!("i0 == i{i}")).collect::<Vec<_>>().join(" or ");
+    let s = |first: &str, check: &str| format!("array a[100]: int[0 to 1] = 0 system s writes a, random {{ {first} {lets} assert {others} or {check} }} tick {{ s }}");
+    for first in ["", "fill a = 0"] {
+        assert_eq!(failures(&s(first, "a[i0] == 0"), ""), ["V09"], "{first}");
+    }
+    assert!(failures(&s("fill a = 0", "a[i11] == 1"), "").is_empty());
+}
+
 /// 채운 뒤 한 갈래에서만 바꾼 칸은, 합친 뒤에 값을 안다고 하면 안 된다.
 #[test]
 fn cells_written_in_one_branch_are_unknown_after() {
@@ -419,6 +457,40 @@ fn music_starts_changes_and_stops() {
         assert_eq!(errors(&format!("music m {{ {bad} }} tick {{ }}")), ["E013"], "{bad}");
     }
     assert_eq!(errors("music m { flute: \"C4\" square: \"C4\" } tick { }"), ["E010"]);
+}
+
+/// 처음 쓰는 AI가 실제로 틀렸던 것들. 메시지가 고칠 곳을 가리켜야 한다.
+#[test]
+fn hints_point_at_the_fix() {
+    let hint = |body: &str| {
+        let src = format!("game \"t\" {{ screen 64 64 }}\n{body}\ndraw {{ }}");
+        let d = load(&src, "").err().unwrap().remove(0);
+        format!("{} {} {}", d.code, d.message, d.hint)
+    };
+    let st = "state { n: int[0 to 9] = 0 }";
+    assert!(hint(&format!("{st} system s writes n {{ var found = false }} tick {{ s }}")).contains("var found: bool"));
+    assert!(hint(&format!("{st} action a() ensures n > 0 {{ n = 1 }} tick {{ }}")).contains("assert"));
+    let h = hint(&format!("{st} system s writes n {{ for c in 0 to 9 keep n <= c {{ n = c }} }} tick {{ s }}"));
+    assert!(h.contains("도는 변수 `c`") && h.contains("var"), "{h}");
+    assert!(hint(&format!("{st} music m {{ square: \"C4\" }} system s writes n {{ if playing(m) {{ n = 1 }} }} tick {{ s }}")).starts_with("E019"));
+    // 지역 이름은 그 안에서만 산다
+    let ok = format!("{st} fn f(x: int[0 to 9]) -> int[0 to 9] = x fn g(x: int[0 to 9]) -> int[0 to 9] = f(x) action a(x: int[0 to 9]) {{ n = g(x) }} system s writes n, random {{ var r: int[0 to 9] = rand(0 to 9) do a(r) }} tick {{ s }}");
+    assert_eq!(errors(&ok), Vec::<&str>::new());
+    assert_eq!(errors(&format!("{st} fn f(n: int[0 to 9]) -> bool = n > 1 tick {{ }}")), ["E011"]);
+}
+
+/// 시나리오는 무슨 음악이 나오는지도 확인하고, 껐다 켜도 틱을 이어 센다.
+#[test]
+fn scenarios_hear_music_and_count_ticks() {
+    let s = "music calm { square: \"C4\" } state { on: bool = false } system s writes on { if pressed(Key.A) { on = not on } if on { play calm } else { stop music } } tick { s }";
+    let run = |steps: &str| {
+        let p = program(s, &format!("intent I \"i\"\nscenario m for I {{ {steps} }}"));
+        assert!(vc::verify_all(&p).iter().all(|o| o.ok()));
+        let r = sim::scenario(&p, &compile(&p, true), 0, &mut []);
+        (r.error.map(|e| e.code), r.ticks)
+    };
+    assert_eq!(run("wait 3 expect not playing(calm) press Key.A expect playing(calm) restart wait 4 expect not playing(calm)"), (None, 9));
+    assert_eq!(run("wait 3 expect playing(calm)"), (Some("S01"), 3));
 }
 
 #[test]
@@ -760,7 +832,14 @@ impl Gen {
     fn rule(&mut self, i: usize) -> String {
         let (v, k) = (self.pick(&["a", "b", "c", "count(p)", "count(q)"]), self.lit());
         let o = self.pick(&["<=", ">=", "!="]);
-        match self.r.below(9) {
+        let at = |g: &mut Gen| g.pick(&["0", "3", "c", "clamp(a, 0, 4)", "min(b + 3, 4)", "old(c)", "old(clamp(a, 0, 4))"]).to_string();
+        match self.r.below(12) {
+            9 => format!("rule r{i} for I: step arr[{}] {} old(arr[{}])\n", at(self), self.pick(&["<=", ">=", "=="]), self.pick(&["0", "3", "c", "clamp(a, 0, 4)"])),
+            10 => format!("rule r{i} for I: step old(brr[{}]) implies {}\n", self.pick(&["1", "c", "clamp(a, 0, 4)"]), self.bool(1)),
+            11 => {
+                let j = at(self);
+                format!("rule r{i} for I: step arr[{j}] {} old(arr[{}]) or brr[{j}]\n", self.pick(&["<=", ">=", "=="]), self.pick(&["0", "3", "c"]))
+            }
             0 => format!("rule r{i} for I: always {v} {o} {k}\n"),
             1 => format!("rule r{i} for I: always {} implies {v} {o} {k}\n", self.bool(1)),
             2 => format!("rule r{i} for I: step {v} {} old({v})\n", self.pick(&["<=", ">=", "=="])),
@@ -978,16 +1057,16 @@ fn language_guide_example_is_verified() {
     let mut seen = vec![false; p.rules.len()];
     assert!(sim::scenario(&p, &c, 0, &mut seen).error.is_none());
     let effort = sim::Effort { time: std::time::Duration::from_secs(20), ticks: u64::MAX, threads: 4 };
-    let (t, _, broken) = sim::search(&p, &c, 0, effort, None);
-    assert!(t.is_some() && broken.is_none());
+    let r = sim::search(&p, &c, 0, effort, None);
+    assert!(r.trace.is_some() && r.broken.is_none());
     // 스레드 하나로 정해진 양만 찾으면 언제나 같은 답이 나온다
     let once = |known: Option<&sim::Trace>| {
-        let (t, n, _) = sim::search(&p, &c, 0, sim::Effort { ticks: 100_000, threads: 1, ..effort }, known);
-        (t.map(|t| (t.seed, t.show())), n)
+        let r = sim::search(&p, &c, 0, sim::Effort { ticks: 100_000, threads: 1, ..effort }, known);
+        (r.trace.map(|t| (t.seed, t.show())), r.ticks)
     };
     assert_eq!(once(None), once(None));
     // 통하는 기록을 주면 그대로 따라가서 바로 닿는다
-    let t = t.unwrap();
+    let t = r.trace.unwrap();
     let (_, n) = once(Some(&t));
     assert!(n <= t.len() as u64 + 15, "{n}");
 }
@@ -997,6 +1076,46 @@ fn language_guide_example_is_verified() {
 fn template_is_verified() {
     let p = load(include_str!("../template/src/game.moru"), include_str!("../template/spec/spec.moru")).unwrap_or_else(|e| panic!("{}", crate::project::diags(&e)));
     assert!(vc::verify_all(&p).iter().all(|o| o.ok()));
+}
+
+/// 실행 파일에 붙인 게임은 꺼내도 똑같다: 음악, 저장, 그림까지.
+#[test]
+fn packed_games_survive() {
+    let p = load(include_str!("../template/src/game.moru"), include_str!("../template/spec/spec.moru")).unwrap_or_else(|e| panic!("{}", crate::project::diags(&e)));
+    let c = compile(&p, false);
+    let d = crate::unpack(&crate::pack(b"not an exe".to_vec(), &c)).unwrap();
+    assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::to_value(&d).unwrap());
+    assert!(d.musics.len() == 1 && d.saves[0].name == "best");
+    assert!(crate::unpack(b"not a game").is_none());
+}
+
+/// 승인은 규칙이 쓰는 이름의 뜻까지 잠근다. 저장되는 값인지 아닌지도 뜻이다.
+#[test]
+fn accepted_specs_notice_changes() {
+    let dir = std::env::temp_dir().join(format!("moru-lock-{}", std::process::id()));
+    let src = include_str!("../template/src/game.moru");
+    let put = |src: &str| {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("spec")).unwrap();
+        std::fs::write(dir.join("src/game.moru"), src).unwrap();
+        std::fs::write(dir.join("spec/spec.moru"), include_str!("../template/spec/spec.moru")).unwrap();
+        crate::project::open(&dir).unwrap().ok().unwrap()
+    };
+    let changes = |p: crate::project::Project| match p.lock() {
+        crate::project::Lock::None => vec!["없음".to_string()],
+        crate::project::Lock::Same => vec![],
+        crate::project::Lock::Changed(d) => d,
+    };
+    let p = put(src);
+    assert_eq!(changes(put(src)), ["없음"]);
+    p.accept().unwrap();
+    assert!(changes(put(src)).is_empty());
+    assert!(changes(put(&src.replace("play boom", ""))).is_empty()); // 코드만 바뀐 것은 상관없다
+    let d = changes(put(&src.replace("save {", "state {")));
+    assert!(d.len() == 1 && d[0].contains("best"), "{d:?}");
+    let d = changes(put(&src.replace("const GOAL = 300", "const GOAL = 200")));
+    assert!(d.iter().any(|x| x.contains("GOAL")), "{d:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 배포판은 검사 없이 돈다. 같은 입력이면 검사하는 실행과 상태, 소리, 화면이 똑같아야 한다.

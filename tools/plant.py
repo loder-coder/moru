@@ -18,7 +18,7 @@ PLANTS = [
     ("반복이 배열 변화를 잊음", "            w.cells[*a] = Cells::default();\n        }\n        let moved", "            let _ = a;\n        }\n        let moved"),
     ("별칭 무시: 필드", "                        if other.pool == me.pool && (i, j) != (top, *slot) {", "                        if false && other.pool == me.pool && (i, j) != (top, *slot) {"),
     ("별칭 무시: kill", "                        if other.pool != me.pool {\n                            continue;", "                        if other.pool != me.pool || (i, j) != (top, *slot) {\n                            continue;"),
-    ("별칭 무시: 배열의 칸", "            let x = self.choose(w, hit, &v, &x);\n            known.push((j, x));", "            known.push((j, x));"),
+    ("별칭 무시: 배열의 칸", "            let x = self.choose(w, hit, &v, &k.v);\n            known.push(Known { v: x, ..k });", "            known.push(k);"),
     ("each 규칙: 전역 변화 무시", "            if moved && self.dry == 0 {", "            if false && moved && self.dry == 0 {"),
     ("each 규칙: spawn 검사 빠짐", "                    self.element_ok(&mut a, &el, loc);", "                    let _ = &el;"),
     ("each 규칙: 합의 변화를 무시", "                || sums.iter().any(|i| old.sum[*i] != w.g.sum[*i]);", "                || sums.iter().any(|_| false);"),
@@ -42,9 +42,12 @@ PLANTS = [
     ("합: 반복이 합의 변화를 잊음", "        for k in &moved {\n            w.g.sum[*k] = self.any_sum(&mut w, *k);", "        for k in &moved {\n            let _ = k;"),
     ("합: 바꾸기 전의 합으로 관계를 적음", "        for (k, b) in ks.iter().zip(&before) {\n            let after = self.term(w, *k, &at);", "        self.reshare(w, &ks);\n        for (k, b) in ks.iter().zip(&before) {\n            let after = self.term(w, *k, &at);"),
     ("합: 본문이 계산 가능한지 안 봄", "        let v = self.ev(w, &a.body);\n        w.facts.truncate(n);", "        self.dry += 1; let v = self.ev(w, &a.body); self.dry -= 1;\n        w.facts.truncate(n);"),
-    ("칸: fill 뒤에 쓴 칸을 잊음", "                for (j, x) in w.cells[a].known.clone() {\n                    v = self.choose(w, eq(&j, i), &x, &v);\n                }", "                let _ = &mut v;"),
-    ("칸: 한 갈래만 쓴 칸을 잊음", "        for a in 0..w.cells.len() {\n            self.align(&mut outs, a);\n        }\n", ""),
-    ("칸: 갈래를 맞출 때 같은 칸일 수 있음을 잊음", "                    v = self.choose(o, eq(j, i), x, &v);", "                    let _ = (j, x); v = self.choose(o, no(), x, &v);"),
+    ("칸: 쓴 칸을 잊고 나머지와 같다고 봄", "        for k in w.cells[a].known.clone().iter().filter(|k| k.wrote) {", "        for k in w.cells[a].known.clone().iter().filter(|_| false) {"),
+    ("칸: 한 갈래만 쓴 칸을 잊음", "            let lost = outs", "            let lost = false && outs"),
+    ("칸: 갈래를 맞출 때 쓰지 않은 갈래의 값을 옛 값으로 봄", "                    if let Some(v) = self.derive(o, a, i) {", "                    if let Some(v) = Some(self.old_cell(a, i)) {"),
+    ("칸: 오래된 칸을 버리고도 나머지를 안다고 봄", "                if k.wrote {\n                    w.cells[a].rest = Rest::Unknown;", "                if false {\n                    w.cells[a].rest = Rest::Unknown;"),
+    ("칸: 반복이 바꾼 배열을 옛 값 그대로라고 봄", "            w.cells[*a] = Cells::default();\n        }\n        let moved", "            w.cells[*a] = Cells { known: vec![], rest: Rest::Old };\n        }\n        let moved"),
+    ("칸: 옛 칸을 읽을 때 지금 칸을 봄", "if self.in_old { self.old_cell(*a, &i) } else", "if false { self.old_cell(*a, &i) } else"),
 ]
 
 base = open(os.path.join(src, "src/vc.rs"), encoding="utf-8").read()
@@ -63,7 +66,7 @@ for name, a, b in jobs:
         continue
     s = base.replace(a, b) if a else base
     if "한 갈래만" in name:
-        s = s.replace(".filter(|_| o.cells[a].known.len() == c.known.len())", "")
+        s = s.replace("            self.align(&mut outs, a);\n", "            let _ = a;\n")
     if "추론한" in name:  # 정식 의무로 다시 증명하는 것까지 함께 빼야 결함이다
         s = s.replace("            for c in &cands {\n                let f = self.cand(&mut h, &entry, c);", "            for c in cands.iter().take(0) {\n                let f = self.cand(&mut h, &entry, c);")
     open(os.path.join(work, "src/vc.rs"), "w", encoding="utf-8", newline="\n").write(s)

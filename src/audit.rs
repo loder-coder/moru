@@ -274,11 +274,11 @@ fn kill(p: &Program, at: At, witness: &[Option<Trace>]) -> Option<String> {
             continue;
         }
         let effort = sim::Effort { time: Duration::from_secs(300), ticks: TICKS, threads: 1 };
-        let (found, _, bad) = sim::search(p, &c, g, effort, known);
-        if let Some(f) = bad {
+        let r = sim::search(p, &c, g, effort, known);
+        if let Some(f) = r.broken {
             return Some(broken(&f.v));
         }
-        if found.is_none() {
+        if r.trace.is_none() {
             return Some(format!("goal {}", d.name));
         }
     }

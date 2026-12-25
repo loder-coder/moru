@@ -192,11 +192,11 @@ pub fn verify(pr: &Project, level: Level) -> Verdict {
             }
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
             let effort = sim::Effort { time: Duration::from_secs(30), ticks: u64::MAX, threads };
-            let (t, ticks, bad) = sim::search(p, &c, g, effort, old.as_ref());
-            let stopped = bad.is_some();
-            found.extend(bad);
+            let r = sim::search(p, &c, g, effort, old.as_ref());
+            let stopped = r.broken.is_some();
+            found.extend(r.broken);
             // 찾은 기록도 검사기(replay)를 통과해야 증거다
-            match t.and_then(|t| sim::replay(&c, g, d.within, &t, &mut seen).map(|n| (n, t))) {
+            match r.trace.and_then(|t| sim::replay(&c, g, d.within, &t, &mut seen).map(|n| (n, t))) {
                 Some((n, t)) => {
                     pr.save_trace(&d.name, &t);
                     goals.push((d.name.clone(), Some(n), false));
@@ -206,7 +206,8 @@ pub fn verify(pr: &Project, level: Level) -> Verdict {
                     let m = if stopped {
                         format!("goal `{}`: 탐색이 다른 위반에 막혀 멈춤. 그 위반부터 고친다", d.name)
                     } else {
-                        format!("goal `{}`: {}틱 안에 닿는 입력을 찾지 못함 ({ticks}틱 탐색)", d.name, d.within)
+                        let near = r.near.map_or(String::new(), |(a, b)| format!(", toward 는 {a} 에서 시작해 {b} 까지 감"));
+                        format!("goal `{}`: {}틱 안에 닿는 입력을 찾지 못함 ({}틱 탐색{near})", d.name, d.within, r.ticks)
                     };
                     errors.push(Diag::new("G01", d.loc, m).hint(crate::help::hint("G01")));
                 }

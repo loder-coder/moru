@@ -62,4 +62,13 @@ scenario shoots for SHOOT {
   expect count(bullets) == 3
 }
 
+intent MUSIC "놀 때 음악이 나오고, 끝나면 멈춘다"
+scenario music_plays for MUSIC {
+  expect not playing(night)
+  press Key.Start
+  expect playing(night)
+  wait 3600
+  expect mode == Mode.Over and not playing(night)
+}
+
 intent FEEL "운석이 터질 때 시원하고, 난이도가 지루하지 않다" manual

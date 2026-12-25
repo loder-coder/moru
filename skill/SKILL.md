@@ -18,13 +18,15 @@ description: 자연어 요청으로 2D 게임을 만들거나 고칠 때 쓴다.
    - "모든 적은 / 총알은" → `rule each`
    - "주운 수만큼 / 남은 벽돌이 없으면 / 하나뿐이다" → `count` `any` `all` `sum` 을 쓴 `rule always`
    - "껐다 켜도 남는다" → `save` 와 `restart` 가 든 `scenario`
-   - "이길 수 있다 / 갈 수 있다" → `goal` (진척을 재는 `toward` 를 함께)
+   - "이길 수 있다 / 갈 수 있다" → `goal`. `toward` 는 점수 사이에서도 조금씩 커지게 적는다: `score * 100 - abs(x - apple_x)`
    - "이 키를 누르면" → `scenario`
+   - "음악이 나온다" → `playing(음악)` 이 든 `scenario`
    - 재미, 느낌, 예쁨 → `manual`
+   - 규칙이 `src/` 의 fn을 부르면 그 fn의 버그까지 믿게 된다. 짧은 조건은 규칙에 그대로 풀어 적는다.
 3. **코드**: `src/` 를 쓴다.
 4. **고치기**: `moru check --fast --json` 을 고칠 때마다 돌린다(보통 1초 안). 통과하면 `moru check`.
-5. **눈과 귀**: 음악과 소리는 들어 볼 수 없으니 사용자에게 확인을 부탁한다. 화면은 `moru shot --tick 60 --input "Start*1, _*59" -o a.png` 로, 상태는 `moru sim ...` 으로 확인한다. 저장된 목표 기록도 볼 수 있다: `--replay 목표이름 --tick 300`. 저장된 값이 있는 채로 켜 보려면 `--save "best=10"`.
-6. **명세 의심하기**: `moru audit` 는 코드를 일부러 망가뜨려 본다(대개 1분 안. 결과는 언제나 같다). 살아남은 변이는 명세가 못 보는 곳이다. "통째로 없어져도 모르는 것"부터 보고, 의도와 관련된 것이면 규칙이나 시나리오를 더한다. 장식(불꽃, 소리)이면 넘어간다.
+5. **눈과 귀**: 음악과 소리는 들어 볼 수 없으니 사용자에게 확인을 부탁한다. 화면은 `moru shot --tick 60 --input "Start*1, _*59" -o a.png` 로, 상태는 `moru sim ...` 으로 확인한다. 저장된 목표 기록도 볼 수 있다: `--replay 목표이름 --tick 300`. 저장된 값이 있는 채로 켜 보려면 `--save "best=10"`, 가기 어려운 화면은 `--set "mode=Win, score=300"`.
+6. **명세 의심하기**: `moru audit` 는 코드를 일부러 망가뜨려 본다(1분 안팎, 맵과 배열이 큰 게임은 몇 분. 결과는 언제나 같다. `--all` 은 작은 변이까지 보인다). 살아남은 변이는 명세가 못 보는 곳이다. "통째로 없어져도 모르는 것"부터 보고, 의도와 관련된 것이면 규칙이나 시나리오를 더한다. 장식(불꽃, 소리)이면 넘어간다.
    - 의도와 규칙의 종류가 맞는지도 본다. "가만히 있으면 진다"를 `goal`(그런 입력이 있다)로 적으면 틀린 명세다. 그것은 `scenario` 다.
 7. **보고**: 의도별 상태, 증명 없이 믿는 것(axioms), 사람이 볼 것(manual), 승인할 명세 변경을 알린다.
 
@@ -34,6 +36,7 @@ description: 자연어 요청으로 2D 게임을 만들거나 고칠 때 쓴다.
 
 - `counterexample.before` 는 system이 시작할 때, `changed_to` 는 문제의 줄에 왔을 때의 값이다. `locals` 는 그때의 지역 이름, `input` 은 누른 키.
 - `reproduced` 가 있으면 **진짜 버그**다. 그 `input` 을 `moru sim --input` 에 그대로 넣으면 다시 볼 수 있다.
+- "증명을 끝내지 못함"은 반례가 아니다. 갈래가 너무 많은 것이니 system을 나누거나 가운데에 `assert` 를 적는다.
 - 없으면 둘 중 하나다. `before` 가 실제로 가능한 상태인지 스스로에게 묻는다.
   - 가능하다 → 드문 버그다. 코드를 고친다.
   - 불가능하다 → 왜 불가능한지를 `rule ... always` 나 `keep` 으로 적는다.
@@ -65,6 +68,12 @@ if reload > 0 { reload -= 1 } else if held(Key.A) { reload = 12 }
 
 // 세는 값과 배열을 함께 바꾸고, 규칙으로 묶는다: always gems == count(i in 0 to 299: taken[i])
 if not taken[here] { taken[here] = true  gems += 1 }
+
+// 뱀의 몸처럼 순서 있는 것: 큐 대신 칸마다 "몇 걸음 뒤에 비는가"를 적는다. 0이면 빈칸, 머리가 length
+// always count(i in 0 to CELLS - 1: age[i] > 0) == length 를 증명하려면 꼬리 한 칸(age == 1)을 찾아 직접 비운다
+age[tail] = 0
+for i in 0 to CELLS - 1 keep count(j in 0 to CELLS - 1: age[j] > 0) == length - 1 { if age[i] > 1 { age[i] -= 1 } }
+age[next] = length
 
 // 1초에 한 번
 clock = (clock + 1) % 60

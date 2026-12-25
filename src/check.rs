@@ -82,6 +82,10 @@ struct Cx {
     old_ok: bool,
     /// 지금 돌고 있는 풀
     open: Vec<usize>,
+    /// keep 을 읽는 중이면 그 반복의 변수
+    keeping: Option<String>,
+    /// scenario 의 expect 인가
+    scenario: bool,
     writes: BTreeSet<String>,
     spawns: BTreeSet<usize>,
     /// 부른 action과 그때 열려 있던 풀
@@ -99,6 +103,8 @@ impl Cx {
             rand_ok: false,
             old_ok: false,
             open: vec![],
+            keeping: None,
+            scenario: false,
             writes: BTreeSet::new(),
             spawns: BTreeSet::new(),
             calls: vec![],
@@ -166,10 +172,21 @@ impl Ck<'_> {
             names.extend(cx.scope.iter().map(|s| &s.0));
         }
         let near = names.into_iter().map(|n| (distance(n, name), n)).min().filter(|x| x.0 <= 2).map(|x| x.1.clone());
+        let keeping = cx.is_some_and(|c| c.keeping.as_deref() == Some(name));
         let d = self.err("E010", loc, format!("`{name}` 이(가) 선언되지 않음"));
-        if let Some(n) = near {
+        if keeping {
+            d.message = format!("keep 은 도는 변수 `{name}` 을(를) 볼 수 없음");
+            d.hint = "keep 은 반복을 시작하기 전에도, 다 끝난 뒤에도 참이어야 하는 조건이라 도는 변수가 없다. 어디까지 했는지가 필요하면 반복 밖의 var 에 적는다".into();
+        } else if let Some(n) = near {
             d.hint = format!("혹시 `{n}`?");
         }
+    }
+
+    fn keep(&mut self, cx: &mut Cx, v: &str, keep: &[Ex]) -> Vec<E> {
+        let outer = cx.keeping.replace(v.to_string());
+        let out = keep.iter().map(|k| self.want(cx, k, Kind::Bool, "keep")).collect();
+        cx.keeping = outer;
+        out
     }
 
     fn declare(&mut self, name: &str, s: Sym, loc: Loc) {
@@ -539,6 +556,23 @@ impl Ck<'_> {
             args.len() == want
         };
         match n {
+            "playing" => {
+                if !arity(self, 1, "playing(음악)") {
+                    return bad;
+                }
+                if !cx.scenario {
+                    self.err("E019", loc, "playing(..) 은 scenario 의 expect 에서만 쓸 수 있음").hint = "음악은 게임을 바꾸지 못하는 장식이다. 무엇을 틀지 정하는 state 를 규칙에 쓴다".into();
+                    return bad;
+                }
+                let song = if let X::Name(m) = &args[0].k { self.syms.get(m.as_str()) } else { None };
+                match song {
+                    Some(Sym::Music(i)) => mk(K::Playing(*i), Kind::Bool),
+                    _ => {
+                        self.err("E016", args[0].loc, "playing 에는 music 의 이름을 적는다");
+                        bad
+                    }
+                }
+            }
             "held" | "pressed" => {
                 if !arity(self, 1, "held(Key.Left)") {
                     return bad;
@@ -773,7 +807,7 @@ impl Ck<'_> {
             }
             SX::ForPool(v, p, keep, body) => {
                 let pool = self.pool(cx, p, loc)?;
-                let keep = keep.iter().map(|k| self.want(cx, k, Kind::Bool, "keep")).collect();
+                let keep = self.keep(cx, v, keep);
                 let n = cx.scope.len();
                 let slot = self.bind(cx, v, Local { name: v.clone(), ty: None, pool: Some(pool) }, false, loc);
                 cx.open.push(pool);
@@ -785,7 +819,7 @@ impl Ck<'_> {
             SX::ForRange(v, a, b, keep, body) => {
                 let lo = self.want(cx, a, Kind::Int, "for 시작");
                 let hi = self.want(cx, b, Kind::Int, "for 끝");
-                let keep = keep.iter().map(|k| self.want(cx, k, Kind::Bool, "keep")).collect();
+                let keep = self.keep(cx, v, keep);
                 let n = cx.scope.len();
                 let ty = Ty { kind: Kind::Int, lo: 0, hi: 0 };
                 let slot = self.bind(cx, v, Local { name: v.clone(), ty: Some(ty), pool: None }, false, loc);
@@ -1509,6 +1543,7 @@ impl Ck<'_> {
                     let mut out = vec![];
                     let mask = |c: &mut Ck<'_>, ks: &[Ex]| ks.iter().fold(0u16, |m, k| m | 1 << c.key(k));
                     let mut expects = 0;
+                    cx.scenario = true;
                     for (s, l) in steps {
                         let a = match s {
                             Step::Seed(n) => Act::Seed(*n),

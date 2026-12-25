@@ -43,6 +43,7 @@ pub enum I {
     Jz(Reg, u32),
     Jnz(Reg, u32),
     Held(Reg, u8),
+    Playing(Reg, u16),
     Pressed(Reg, u8),
     Rand(Reg, Reg, Reg),
     /// 빈 자리를 찾는다: (결과 주소 또는 -1, 풀)
@@ -547,6 +548,7 @@ impl<'a> Gen<'a> {
                 self.emit(if self.in_old { I::LoadOld(to, a) } else { I::Load(to, a) });
             }
             K::Held(k) => drop(self.emit(I::Held(to, *k))),
+            K::Playing(m) => drop(self.emit(I::Playing(to, *m as u16))),
             K::Pressed(k) => drop(self.emit(I::Pressed(to, *k))),
             K::MouseX => drop(self.emit(I::Load(to, MOUSE_X as u32))),
             K::MouseY => drop(self.emit(I::Load(to, MOUSE_Y as u32))),

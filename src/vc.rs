@@ -50,10 +50,30 @@ struct G {
 /// 배열 하나에 대해 아는 것
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Cells {
-    /// (첨자, 지금 값). 글자가 다른 첨자들이 실제로는 같을 수도 있다
-    known: Vec<(Lin, V)>,
-    /// known에 없는 모든 칸의 값
-    rest: Option<V>,
+    /// 글자가 다른 첨자들이 실제로는 같을 수도 있다
+    known: Vec<Known>,
+    /// 쓴 적 없는 칸들
+    rest: Rest,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Known {
+    at: Lin,
+    /// 지금 값
+    v: V,
+    /// 이 칸에 썼는가. 읽기만 한 칸의 값은 rest에서 다시 얻을 수 있다
+    wrote: bool,
+}
+
+/// 배열에서 따로 쓴 적 없는 칸들에 대해 아는 것
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Rest {
+    #[default]
+    Unknown,
+    /// 모두 이 값이다
+    All(V),
+    /// system이 시작할 때의 값 그대로다
+    Old,
 }
 
 /// 따라가는 합 하나. 프로그램에 나오는 집계 `count/any/all/sum(... : 본문)` 은 모두 "본문 값의 합"으로 옮긴다
@@ -231,7 +251,7 @@ impl Obl {
             Status::Unknown(w) => format!("{} — 증명을 끝내지 못함 ({w})", self.what),
             _ => self.what.clone(),
         };
-        let mut d = Diag::new(self.code, self.loc, m).hint(crate::help::hint(self.code));
+        let mut d = Diag::new(self.code, self.loc, m).hint(crate::help::hint(if let Status::Unknown(_) = self.status { "V00" } else { self.code }));
         d.context = Some(self.unit.clone());
         d.counterexample = self.counterexample.clone();
         d
@@ -277,6 +297,8 @@ enum Cand {
     Count(usize, bool),
     Sum(usize, bool),
     Field(usize, usize, usize, bool),
+    /// 반복 전에 알던 칸 하나의 값이 그대로다: (배열, 첨자)
+    Cell(usize, Lin),
 }
 
 enum Head<'a> {
@@ -701,7 +723,7 @@ impl<'a> Vc<'a> {
             }
         }
         for (d, c) in self.p.arrays.iter().zip(&w.cells) {
-            for (i, v) in c.known.iter().filter(|x| relevant(&x.1)) {
+            for Known { at: i, v, .. } in c.known.iter().filter(|x| relevant(&x.v)) {
                 local.insert(format!("{}[{}]", d.name, lin(i)), show(d.ty.kind, v));
             }
         }
@@ -941,7 +963,7 @@ impl<'a> Vc<'a> {
                     self.reads.push((*a, i, con(0), v.clone()));
                     return v;
                 }
-                if self.in_old { self.typed(&d.ty) } else { self.cell(w, *a, &i) }
+                if self.in_old { self.old_cell(*a, &i) } else { self.cell(w, *a, &i) }
             }
             K::Map(m, x, y) => {
                 let (x, y) = (self.int(w, x), self.int(w, y));
@@ -962,6 +984,7 @@ impl<'a> Vc<'a> {
                 self.reads.push((key, x, y, v.clone()));
                 v
             }
+            K::Playing(_) => V::B(self.flag()),
             K::Held(k) => self.input(format!("held(Key.{})", KEYS[*k as usize]), |s| V::B(s.flag())),
             K::Pressed(k) => {
                 let held = self.input(format!("held(Key.{})", KEYS[*k as usize]), |s| V::B(s.flag()));
@@ -1163,22 +1186,41 @@ impl<'a> Vc<'a> {
 
     // ── 배열과 합 ──
 
+    /// system이 시작할 때 배열 a의 i번 칸. 그때의 배열은 바뀌지 않으므로 내용을 모르는 표와 같다:
+    /// 같은 칸은 같은 값이라는 것(congruence)만 안다.
+    fn old_cell(&mut self, a: usize, i: &Lin) -> V {
+        if let Some(r) = self.reads.iter().find(|r| r.0 == a && r.1 == *i) {
+            return r.3.clone();
+        }
+        let v = self.typed(&self.p.arrays[a].ty);
+        self.reads.push((a, i.clone(), con(0), v.clone()));
+        v
+    }
+
+    /// 쓴 칸들과 나머지에 대해 아는 것으로 i번 칸의 값을 말한다. 나머지를 모르면 None
+    fn derive(&mut self, w: &mut W, a: usize, i: &Lin) -> Option<V> {
+        let mut v = match &w.cells[a].rest {
+            Rest::Unknown => return None,
+            Rest::All(v) => v.clone(),
+            Rest::Old => self.old_cell(a, i),
+        };
+        for k in w.cells[a].known.clone().iter().filter(|k| k.wrote) {
+            v = self.choose(w, eq(&k.at, i), &k.v, &v);
+        }
+        Some(v)
+    }
+
     /// 지금 배열 a의 i번 칸. 첨자가 범위 안이라는 것은 이미 의무로 확인했다.
     fn cell(&mut self, w: &mut W, a: usize, i: &Lin) -> V {
-        if let Some(x) = w.cells[a].known.iter().find(|x| x.0 == *i) {
-            return x.1.clone();
+        if let Some(x) = w.cells[a].known.iter().find(|x| x.at == *i) {
+            return x.v.clone();
         }
-        let v = match w.cells[a].rest.clone() {
-            Some(mut v) => {
-                for (j, x) in w.cells[a].known.clone() {
-                    v = self.choose(w, eq(&j, i), &x, &v);
-                }
-                v
-            }
+        let v = match self.derive(w, a, i) {
+            Some(v) => v,
             None => {
                 let v = self.typed(&self.p.arrays[a].ty);
-                for (j, x) in w.cells[a].known.iter().rev().take(8) {
-                    let f = or(vec![not(&eq(j, i)), same(x, &v)]);
+                for x in w.cells[a].known.iter().rev().take(8) {
+                    let f = or(vec![not(&eq(&x.at, i)), same(&x.v, &v)]);
                     if !is_true(&f) {
                         w.facts.push(f);
                     }
@@ -1186,7 +1228,7 @@ impl<'a> Vc<'a> {
                 v
             }
         };
-        w.cells[a].known.push((i.clone(), v.clone()));
+        w.cells[a].known.push(Known { at: i.clone(), v: v.clone(), wrote: false });
         for k in 0..self.sums.len() {
             if self.sums[k].reads.arrays.contains(&a) {
                 self.share(w, k, &Slot::V(V::I(i.clone())));
@@ -1277,9 +1319,9 @@ impl<'a> Vc<'a> {
                 Over::Pool(q) => at.extend(self.open(w).into_iter().filter(|x| x.2.pool == q).map(|x| Slot::E(x.2))),
                 Over::Range(..) => {
                     for a in &self.sums[*k].reads.arrays {
-                        for (i, _) in w.cells[*a].known.iter().rev().take(8) {
-                            if !at.iter().any(|x| matches!(x, Slot::V(V::I(j)) if j == i)) {
-                                at.push(Slot::V(V::I(i.clone())));
+                        for k in w.cells[*a].known.iter().rev().take(8) {
+                            if !at.iter().any(|x| matches!(x, Slot::V(V::I(j)) if *j == k.at)) {
+                                at.push(Slot::V(V::I(k.at.clone())));
                             }
                         }
                     }
@@ -1361,20 +1403,22 @@ impl<'a> Vc<'a> {
         let mut known = vec![];
         let old = std::mem::take(&mut w.cells[a].known);
         let n = old.len();
-        for (at, (j, x)) in old.into_iter().enumerate() {
-            let hit = eq(&j, &i);
+        for (at, k) in old.into_iter().enumerate() {
+            let hit = eq(&k.at, &i);
             if is_true(&hit) {
                 continue;
             }
             // 같은 칸인지 모르는 것이 너무 많으면 오래된 것은 잊는다
             if !is_false(&hit) && at + 8 < n {
-                w.cells[a].rest = None;
+                if k.wrote {
+                    w.cells[a].rest = Rest::Unknown;
+                }
                 continue;
             }
-            let x = self.choose(w, hit, &v, &x);
-            known.push((j, x));
+            let x = self.choose(w, hit, &v, &k.v);
+            known.push(Known { v: x, ..k });
         }
-        known.push((i, v));
+        known.push(Known { at: i, v, wrote: true });
         w.cells[a].known = known;
         for (k, b) in ks.iter().zip(&before) {
             let after = self.term(w, *k, &at);
@@ -1386,7 +1430,7 @@ impl<'a> Vc<'a> {
 
     /// 배열 a의 모든 칸이 v가 된다
     fn fill(&mut self, w: &mut W, a: usize, v: V) {
-        w.cells[a] = Cells { known: vec![], rest: Some(v) };
+        w.cells[a] = Cells { known: vec![], rest: Rest::All(v) };
         // 합들이 아직 옛 값이므로 계산은 사본에서만 하고 거기서 생긴 사실은 버린다
         let ks: Vec<usize> = (0..self.sums.len()).filter(|k| self.sums[*k].reads.arrays.contains(&a)).collect();
         let mut next = vec![];
@@ -1407,8 +1451,8 @@ impl<'a> Vc<'a> {
                     let i = con(i as i128);
                     for (b, c) in t.cells.iter_mut().enumerate() {
                         let c0 = &w.cells[b];
-                        let rest = if c0.known.is_empty() { c0.rest.clone() } else { None };
-                        *c = Cells { known: c0.known.iter().filter(|x| x.0 == i).cloned().collect(), rest };
+                        let rest = if c0.known.iter().any(|k| k.wrote) { Rest::Unknown } else { c0.rest.clone() };
+                        *c = Cells { known: c0.known.iter().filter(|x| x.at == i).cloned().collect(), rest };
                     }
                     t.facts.truncate(w.facts.len());
                     let v = self.term(&mut t, k, &Slot::V(V::I(i)));
@@ -1844,26 +1888,27 @@ impl<'a> Vc<'a> {
     }
 
     /// 갈라진 경로들을 합친다. 값이 다르면 새 변수를 두고, 어느 경로인지에 따라 값을 정한다.
-    /// 갈래마다 아는 칸이 다르면 맞춘다. 나머지 칸의 값을 아는 갈래에서는 어느 칸이든 값을 말할 수 있다.
+    /// 한 갈래에서라도 쓴 칸은 모든 갈래에서 값을 말하게 한다. 그래야 합친 뒤에도 나머지에 대해 안다.
     fn align(&mut self, outs: &mut [W], a: usize) {
         let mut keys: Vec<Lin> = vec![];
-        for (i, _) in outs.iter().flat_map(|o| &o.cells[a].known) {
-            if !keys.contains(i) {
-                keys.push(i.clone());
+        for k in outs.iter().flat_map(|o| &o.cells[a].known) {
+            if k.wrote && !keys.contains(&k.at) {
+                keys.push(k.at.clone());
             }
         }
-        if keys.len() > 8 || outs.iter().any(|o| o.cells[a].rest.is_none()) {
+        if keys.len() > 8 {
             return;
         }
         for o in outs {
-            let Cells { known, rest } = o.cells[a].clone();
-            for i in keys.iter().filter(|i| !known.iter().any(|x| x.0 == **i)) {
-                let mut v = rest.clone().unwrap();
-                for (j, x) in &known {
-                    v = self.choose(o, eq(j, i), x, &v);
+            let mut more = vec![];
+            for i in &keys {
+                if !o.cells[a].known.iter().any(|x| x.at == *i) {
+                    if let Some(v) = self.derive(o, a, i) {
+                        more.push(Known { at: i.clone(), v, wrote: true });
+                    }
                 }
-                o.cells[a].known.push((i.clone(), v));
             }
+            o.cells[a].known.extend(more);
         }
     }
 
@@ -1933,15 +1978,21 @@ impl<'a> Vc<'a> {
         }
         for a in 0..w.cells.len() {
             // 모든 갈래가 아는 칸만 남긴다. 한 갈래만 아는 칸이 있으면 나머지 칸에 대해서는 모른다
-            let find = |o: &W, i: &Lin| o.cells[a].known.iter().find(|x| x.0 == *i).map(|x| x.1.clone());
+            let find = |o: &W, i: &Lin| o.cells[a].known.iter().find(|x| x.at == *i).map(|x| x.v.clone());
             let mut c = Cells::default();
-            for (i, _) in &outs[0].cells[a].known {
-                if let Some(vs) = outs.iter().map(|o| find(o, i)).collect::<Option<Vec<V>>>() {
-                    c.known.push((i.clone(), m(self, vs)));
+            for k in &outs[0].cells[a].known {
+                if let Some(vs) = outs.iter().map(|o| find(o, &k.at)).collect::<Option<Vec<V>>>() {
+                    let wrote = outs.iter().any(|o| o.cells[a].known.iter().any(|x| x.at == k.at && x.wrote));
+                    c.known.push(Known { at: k.at.clone(), v: m(self, vs), wrote });
                 }
             }
-            let rests: Option<Vec<V>> = outs.iter().map(|o| o.cells[a].rest.clone().filter(|_| o.cells[a].known.len() == c.known.len())).collect();
-            c.rest = rests.map(|v| m(self, v));
+            let lost = outs.iter().flat_map(|o| &o.cells[a].known).any(|x| x.wrote && !c.known.iter().any(|k| k.at == x.at));
+            if !lost && outs.iter().all(|o| o.cells[a].rest == Rest::Old) {
+                c.rest = Rest::Old;
+            } else if !lost {
+                let all: Option<Vec<V>> = outs.iter().map(|o| if let Rest::All(v) = &o.cells[a].rest { Some(v.clone()) } else { None }).collect();
+                c.rest = all.map_or(Rest::Unknown, |v| Rest::All(m(self, v)));
+            }
             w.cells[a] = c;
         }
         w.facts.push(or(extra.into_iter().map(and).collect()));
@@ -2052,6 +2103,9 @@ impl<'a> Vc<'a> {
                 _ => {}
             }
         }
+        for a in &m.arrays {
+            v.extend(w.cells[*a].known.iter().rev().take(6).map(|k| Cand::Cell(*a, k.at.clone())));
+        }
         let top = w.frames.len() - 1;
         for up in [true, false] {
             v.extend(m.states.iter().filter(|i| self.p.states[**i].ty.kind == Kind::Int).map(|i| Cand::State(*i, up)));
@@ -2076,6 +2130,11 @@ impl<'a> Vc<'a> {
         };
         match c {
             Cand::Rule(r) => self.rule(w, *r, None),
+            Cand::Cell(a, i) => {
+                let before = entry.cells[*a].known.iter().find(|k| k.at == *i).map(|k| k.v.clone());
+                let now = self.cell(w, *a, i);
+                before.map_or(yes(), |b| same(&b, &now))
+            }
             Cand::Open(r, i, j) => {
                 let Slot::E(e) = w.frames[*i][*j].clone() else { unreachable!() };
                 let f = self.rule(w, *r, Some(e.clone()));
@@ -2301,6 +2360,7 @@ impl<'a> Vc<'a> {
 
     fn system(&mut self, s: &'a SysD) {
         let mut w = self.world();
+        w.cells.iter_mut().for_each(|c| c.rest = Rest::Old);
         self.use_step = true;
         self.assume_rules(&mut w);
         self.enter(&mut w, &s.body.locals);
@@ -2329,9 +2389,9 @@ impl<'a> Vc<'a> {
         w.snap.fill(w.g.clone());
         for (d, c) in self.p.arrays.iter().zip(&mut w.cells) {
             if d.init.iter().all(|x| *x == d.init[0]) {
-                c.rest = Some(constant(d, 0));
+                c.rest = Rest::All(constant(d, 0));
             } else if d.init.len() <= 16 {
-                c.known = (0..d.init.len()).map(|i| (con(i as i128), constant(d, i))).collect();
+                c.known = (0..d.init.len()).map(|i| Known { at: con(i as i128), v: constant(d, i), wrote: true }).collect();
             }
         }
         self.enter(&mut w, &self.p.start.locals);
@@ -2348,7 +2408,7 @@ impl<'a> Vc<'a> {
             t.cells.fill(Cells::default());
             for a in &self.sums[k].reads.arrays {
                 if (0..self.p.arrays[*a].init.len() as i64).contains(&i) {
-                    t.cells[*a].known = vec![(con(i as i128), constant(&self.p.arrays[*a], i as usize))];
+                    t.cells[*a].known = vec![Known { at: con(i as i128), v: constant(&self.p.arrays[*a], i as usize), wrote: true }];
                 }
             }
             let v = self.term(&mut t, k, &Slot::V(V::I(con(i as i128))));

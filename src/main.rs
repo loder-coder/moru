@@ -38,11 +38,13 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
   moru contract [폴더]         사람이 읽을 계약만 보기
   moru accept [폴더]           지금 명세를 승인 (사람이 실행)
   moru audit [폴더]            코드를 일부러 망가뜨려 명세의 빈틈 찾기
+        --all                  작은 변이까지 모두 보기
         --max <n>              변이 수 상한 (기본 300)
   moru sim [폴더]              창 없이 실행하고 상태를 JSON으로 출력
   moru shot [폴더] [-o x.png]  창 없이 실행하고 화면을 저장
         --input \"Start*1, Right+A*30, _*10, Click@50:60*1\"
         --replay <goal>  --tick <n>  --seed <n>  --save \"best=10\"
+        --set \"mode=Over, score=40, board[3]=1\"   시작한 뒤 값을 바꾸고 이어 간다
   moru explain [코드]          진단 코드 설명
 ";
 
@@ -84,7 +86,7 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
         };
         let value = match k {
             "json" | "fast" | "all" => String::new(),
-            "o" | "input" | "replay" | "tick" | "seed" | "save" | "max" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            "o" | "input" | "replay" | "tick" | "seed" | "save" | "set" | "max" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -231,7 +233,7 @@ fn run_audit(a: &Args) {
     }
     let witness: Vec<_> = p.p.goals.iter().map(|g| p.trace(&g.name)).collect();
     let (ms, total) = audit::audit(&p.p, &witness, a.num("max", 300).max(1) as usize, |i, n| {
-        if i % 20 == 0 && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        if i % if std::io::IsTerminal::is_terminal(&std::io::stderr()) { 10 } else { 50 } == 0 {
             eprintln!("  {i}/{n}");
         }
     });
@@ -263,6 +265,33 @@ fn run_audit(a: &Args) {
     }
 }
 
+/// "score=40, mode=Over, board[3]=1" → (메모리 자리, 값, 이름)
+fn places(p: &ir::Program, s: &str) -> Vec<(usize, i64, String)> {
+    let one = |x: &str| -> Result<(usize, i64, String), String> {
+        let (k, v) = x.split_once('=').ok_or(format!("`{x}`: `이름=값` 꼴이어야 함"))?;
+        let (k, v) = (k.trim(), v.trim());
+        let (name, i) = match k.strip_suffix(']').and_then(|k| k.split_once('[')) {
+            Some((n, i)) => (n.trim(), Some(i.trim().parse::<usize>().map_err(|_| format!("`{k}`: 첨자는 수여야 함"))?)),
+            None => (k, None),
+        };
+        let (at, ty) = match (p.states.iter().position(|d| d.name == name), p.arrays.iter().position(|d| !d.konst && d.name == name), i) {
+            (Some(n), _, None) => (code::STATE as usize + n, p.states[n].ty),
+            (_, Some(n), Some(i)) if i < p.arrays[n].init.len() => {
+                let before: usize = p.arrays[..n].iter().filter(|d| !d.konst).map(|d| d.init.len()).sum();
+                (code::STATE as usize + p.states.len() + before + i, p.arrays[n].ty)
+            }
+            _ => return Err(format!("`{k}`: 그런 state 나 array 의 칸이 없음")),
+        };
+        let n = match ty.kind {
+            ir::Kind::Bool => ["false", "true"].iter().position(|x| *x == v).map(|x| x as i64),
+            ir::Kind::Enum(e) => p.enums[e].variants.iter().position(|x| x == v.rsplit('.').next().unwrap()).map(|x| x as i64),
+            _ => v.parse().ok().filter(|n| (ty.lo..=ty.hi).contains(n)),
+        };
+        Ok((at, n.ok_or(format!("`{k}` 에 `{v}` 을(를) 넣을 수 없음 (범위나 이름이 맞지 않음)"))?, name.to_string()))
+    };
+    s.split(',').map(|x| one(x).unwrap_or_else(|e| die(&e))).collect()
+}
+
 fn simulate(a: &Args, shot: bool) {
     let p = open(a);
     let c = code::compile(&p.p, true);
@@ -283,11 +312,18 @@ fn simulate(a: &Args, shot: bool) {
     }
     let mut m = vm::Vm::new(&c, t.seed, true);
     if let Some(s) = a.get("save") {
-        let one = |x: &str| x.split_once('=').and_then(|(k, v)| Some((k.trim().to_string(), v.trim().parse().ok()?)));
-        let v: Option<Vec<(String, i64)>> = s.split(',').map(one).collect();
-        m.load(&v.unwrap_or_else(|| die("--save \"이름=수, 이름=수\"")));
+        for (at, v, name) in places(&p.p, s) {
+            if !p.p.states.iter().any(|d| d.saved && d.name == name) {
+                die(&format!("`{name}` 은(는) save 에 있는 값이 아님"));
+            }
+            m.load(&[(name, v)]);
+            debug_assert_eq!(m.mem[at], v);
+        }
     }
     let mut bad = m.begin().err();
+    if let Some(s) = a.get("set") {
+        places(&p.p, s).into_iter().for_each(|(at, v, _)| m.mem[at] = v);
+    }
     let mut n = 0;
     for i in t.inputs() {
         if bad.is_some() {
@@ -296,7 +332,7 @@ fn simulate(a: &Args, shot: bool) {
         bad = m.tick(i).err();
         n += 1;
     }
-    let mut out = json!({ "tick": n, "state": sim::dump(&p.p, &c, &m.mem) });
+    let mut out = json!({ "tick": n, "music": m.music.map(|i| &c.musics[i as usize].name), "state": sim::dump(&p.p, &c, &m.mem) });
     if let Some(v) = &bad {
         out["violation"] = json!({ "code": v.code, "what": v.what, "unit": v.unit, "at": p.src.at(v.loc) });
     }
@@ -316,11 +352,27 @@ fn simulate(a: &Args, shot: bool) {
 const MAGIC: &[u8; 8] = b"MORUGAME";
 
 fn payload() -> Option<code::Code> {
-    let b = std::fs::read(std::env::current_exe().ok()?).ok()?;
+    unpack(&std::fs::read(std::env::current_exe().ok()?).ok()?)
+}
+
+fn unpack(b: &[u8]) -> Option<code::Code> {
     let rest = b.strip_suffix(MAGIC)?;
     let (rest, len) = rest.split_at(rest.len() - 8);
     let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
     serde_json::from_slice(&rest[rest.len() - len..]).ok()
+}
+
+fn pack(mut exe: Vec<u8>, code: &code::Code) -> Vec<u8> {
+    // 콘솔 창이 뜨지 않도록 PE 서브시스템을 GUI(2)로 바꾼다
+    if exe.starts_with(b"MZ") {
+        let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+        exe[pe + 4 + 20 + 68] = 2;
+    }
+    let code = serde_json::to_vec(code).unwrap();
+    exe.extend(&code);
+    exe.extend((code.len() as u64).to_le_bytes());
+    exe.extend(MAGIC);
+    exe
 }
 
 fn build(a: &Args) {
@@ -335,16 +387,7 @@ fn build(a: &Args) {
         v.changes.iter().for_each(|c| println!("  {c}"));
         die(&format!("명세가 {} 상태입니다. 사람이 `moru contract` 로 확인하고 `moru accept` 를 실행해야 합니다.", v.locked));
     }
-    let mut exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    // 콘솔 창이 뜨지 않도록 PE 서브시스템을 GUI(2)로 바꾼다
-    if exe.starts_with(b"MZ") {
-        let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
-        exe[pe + 4 + 20 + 68] = 2;
-    }
-    let code = serde_json::to_vec(&code::compile(&p.p, false)).unwrap();
-    exe.extend(&code);
-    exe.extend((code.len() as u64).to_le_bytes());
-    exe.extend(MAGIC);
+    let exe = pack(std::fs::read(std::env::current_exe().unwrap()).unwrap(), &code::compile(&p.p, false));
     let name = a.get("o").map_or_else(|| p.dir.join("game.exe"), PathBuf::from);
     std::fs::write(&name, exe).unwrap_or_else(|e| die(&format!("{}: {e}", name.display())));
     println!("{} ({}) — 증명 {}/{}", name.display(), v.status, v.proved(), v.obls.len());
