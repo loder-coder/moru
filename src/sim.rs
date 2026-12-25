@@ -31,6 +31,8 @@ impl Rng {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trace {
     pub seed: i64,
+    /// 켤 때 저장되어 있던 값들. 비었으면 처음 켜는 것이다
+    pub saves: Vec<(String, i64)>,
     pub runs: Vec<(Input, u32)>,
 }
 
@@ -60,7 +62,7 @@ impl Trace {
         self.runs.iter().map(one).collect::<Vec<_>>().join(", ")
     }
     pub fn parse(seed: i64, s: &str) -> Result<Trace, String> {
-        let mut t = Trace { seed, runs: vec![] };
+        let mut t = Trace { seed, ..Default::default() };
         for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let (head, n) = part.split_once('*').unwrap_or((part, "1"));
             let n: u32 = n.trim().parse().map_err(|_| format!("반복 수가 잘못됨: {part}"))?;
@@ -138,41 +140,9 @@ pub fn used_inputs(p: &Program) -> (Vec<u8>, bool) {
 
 /// system, action, start의 모든 식
 fn each_expr(p: &Program, f: &mut dyn FnMut(&E)) {
-    fn block(b: &[St], f: &mut dyn FnMut(&E)) {
-        for s in b {
-            match &s.k {
-                S::Let(_, _, e) | S::SetLocal(_, e) | S::SetState(_, e) | S::SetField(_, _, e) | S::Fill(_, e) | S::Assert(e) | S::Assume(e, _) => f(e),
-                S::SetArr(_, a, b) => {
-                    f(a);
-                    f(b);
-                }
-                S::If(c, a, b) => {
-                    f(c);
-                    block(a, f);
-                    block(b, f);
-                }
-                S::Match(e, arms) => {
-                    f(e);
-                    arms.iter().for_each(|a| block(&a.1, f));
-                }
-                S::ForPool { body, .. } => block(body, f),
-                S::ForRange { lo, hi, body, .. } => {
-                    f(lo);
-                    f(hi);
-                    block(body, f);
-                }
-                S::Spawn(_, es, els) => {
-                    es.iter().for_each(&mut *f);
-                    block(els, f);
-                }
-                S::Do(_, es) => es.iter().for_each(&mut *f),
-                _ => {}
-            }
-        }
-    }
-    p.systems.iter().for_each(|s| block(&s.body.stmts, f));
-    p.actions.iter().for_each(|a| block(&a.body.stmts, f));
-    block(&p.start.stmts, f);
+    p.systems.iter().for_each(|s| exprs(&s.body.stmts, f));
+    p.actions.iter().for_each(|a| exprs(&a.body.stmts, f));
+    exprs(&p.start.stmts, f);
 }
 
 struct Bot<'a> {
@@ -214,7 +184,11 @@ pub struct Found {
 
 impl Found {
     pub fn json(&self) -> Value {
-        json!({ "what": self.v.what, "unit": self.v.unit, "tick": self.trace.len(), "seed": self.trace.seed, "input": self.trace.show() })
+        let mut v = json!({ "what": self.v.what, "unit": self.v.unit, "tick": self.trace.len(), "seed": self.trace.seed, "input": self.trace.show() });
+        if !self.trace.saves.is_empty() {
+            v["save"] = self.trace.saves.iter().map(|x| format!("{}={}", x.0, x.1)).collect::<Vec<_>>().join(",").into();
+        }
+        v
     }
 }
 
@@ -228,14 +202,14 @@ pub fn scenario(p: &Program, c: &Code, i: usize, seen: &mut [bool]) -> Scenario 
     let s = &p.scenarios[i];
     let seed = s.steps.iter().find_map(|x| if let Act::Seed(n) = x.0 { Some(n) } else { None }).unwrap_or(1);
     let mut vm = Vm::new(c, seed, true);
-    let mut t = Trace { seed, runs: vec![] };
+    let mut t = Trace { seed, ..Default::default() };
     let mut mouse = (0, 0);
     let mut k = 0;
     let mut error = None;
     let result = (|| -> Result<(), Violation> {
         vm.begin()?;
         for (a, loc) in &s.steps {
-            let mut go = |vm: &mut Vm, keys: u16, n: i64| {
+            let go = |vm: &mut Vm, t: &mut Trace, keys: u16, n: i64| {
                 for _ in 0..n {
                     let i = Input { keys, mx: mouse.0, my: mouse.1 };
                     t.push(i, 1);
@@ -246,12 +220,21 @@ pub fn scenario(p: &Program, c: &Code, i: usize, seen: &mut [bool]) -> Scenario 
             match a {
                 Act::Seed(_) => {}
                 Act::Press(k) => {
-                    go(&mut vm, *k, 1)?;
-                    go(&mut vm, 0, 1)?;
+                    go(&mut vm, &mut t, *k, 1)?;
+                    go(&mut vm, &mut t, 0, 1)?;
                 }
-                Act::Hold(k, n) => go(&mut vm, *k, *n)?,
-                Act::Wait(n) => go(&mut vm, 0, *n)?,
+                Act::Hold(k, n) => go(&mut vm, &mut t, *k, *n)?,
+                Act::Wait(n) => go(&mut vm, &mut t, 0, *n)?,
                 Act::Mouse(x, y) => mouse = (*x as i32, *y as i32),
+                Act::Restart => {
+                    let saves = vm.saved();
+                    let mut again = Vm::new(c, seed, true);
+                    again.load(&saves);
+                    again.seen.clone_from(&vm.seen);
+                    vm = again;
+                    t = Trace { seed, saves, runs: vec![] };
+                    vm.begin()?;
+                }
                 Act::Expect(_) => {
                     let ok = vm.eval(c.expects[i][k])? != 0;
                     k += 1;
@@ -354,7 +337,7 @@ pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace
                 segs.push(nodes[i].seg);
                 i = nodes[i].parent;
             }
-            let mut t = Trace { seed, runs: vec![] };
+            let mut t = Trace { seed, ..Default::default() };
             segs.iter().rev().for_each(|s| t.push(s.0, s.1));
             t
         };
@@ -362,7 +345,7 @@ pub fn search(p: &Program, c: &Code, g: usize, limit: Duration) -> (Option<Trace
             return;
         }
         if vm.eval(reach) == Ok(1) {
-            *best.lock().unwrap() = Some(Trace { seed, runs: vec![] });
+            *best.lock().unwrap() = Some(Trace { seed, ..Default::default() });
             stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -502,7 +485,10 @@ pub fn fuzz(p: &Program, c: &Code, runs: u64, ticks: u32, seen: &mut [bool]) -> 
                 }
                 let mut bot = Bot { rng: Rng(id * 104_729 + 5), keys: &keys, mouse, w: p.w, h: p.h };
                 let mut vm = Vm::new(c, id as i64 + 1, true);
-                let mut t = Trace { seed: id as i64 + 1, runs: vec![] };
+                // 저장 파일에는 무엇이든 들어 있을 수 있다. 셋 중 한 판은 처음 켠 것으로 한다
+                let saves = if id % 3 == 0 { vec![] } else { c.saves.iter().map(|s| (s.name.clone(), s.lo + bot.rng.below((s.hi - s.lo + 1) as u64) as i64)).collect() };
+                vm.load(&saves);
+                let mut t = Trace { seed: id as i64 + 1, saves, runs: vec![] };
                 let mut r = vm.begin();
                 while r.is_ok() && t.len() < ticks {
                     let (i, n) = bot.segment();

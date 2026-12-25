@@ -43,14 +43,42 @@ enum Slot {
 struct G {
     st: Vec<V>,
     cnt: Vec<Lin>,
+    /// 따라가는 합(`Vc::sums`)들의 지금 값
+    sum: Vec<Lin>,
+}
+
+/// 배열 하나에 대해 아는 것
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Cells {
+    /// (첨자, 지금 값). 글자가 다른 첨자들이 실제로는 같을 수도 있다
+    known: Vec<(Lin, V)>,
+    /// known에 없는 모든 칸의 값
+    rest: Option<V>,
+}
+
+/// 따라가는 합 하나. 프로그램에 나오는 집계 `count/any/all/sum(... : 본문)` 은 모두 "본문 값의 합"으로 옮긴다
+/// (참은 1, 거짓은 0). 본문은 한 자리와 전역 값만 읽으므로(`Program::trackable`), 한 자리가 바뀌면
+/// 합은 그 자리의 새 값과 옛 값의 차이만큼 바뀐다.
+///
+/// 본문을 계산할 수 없는 자리(범위 밖 첨자)가 있어도 "그 자리에서는 어떤 값"으로 본다. 그래서 `term` 은
+/// 본문을 계산하며 얻은 전제를 남기지 않는다. 실제로 계산되는 곳에서는 의무(`gather_ok`)로 따로 증명한다.
+struct Sum<'a> {
+    over: Over,
+    slot: usize,
+    body: &'a E,
+    names: &'a [Local],
+    /// 본문 값의 범위
+    lo: i128,
+    hi: i128,
+    reads: Reads,
+    text: &'a str,
 }
 
 /// 한 실행 경로의 상태
 #[derive(Clone)]
 struct W {
     g: G,
-    /// 배열별로 알려진 (첨자, 값)
-    cache: Vec<Vec<(Lin, V)>>,
+    cells: Vec<Cells>,
     frames: Vec<Vec<Slot>>,
     facts: Vec<F>,
     /// each 규칙별: 열려 있지 않은 모든 원소가 규칙을 만족한다고 알려진 때의 전역 상태
@@ -226,6 +254,17 @@ struct Mods {
     arrays: BTreeSet<usize>,
 }
 
+impl Mods {
+    /// 이것들이 바뀔 때 합 s가 달라질 수 있는가
+    fn moves(&self, s: &Sum) -> bool {
+        let meet = |a: &BTreeSet<usize>, b: &BTreeSet<usize>| !a.is_disjoint(b);
+        meet(&self.states, &s.reads.states)
+            || meet(&self.cnts, &s.reads.cnts)
+            || meet(&self.arrays, &s.reads.arrays)
+            || matches!(s.over, Over::Pool(q) if self.cnts.contains(&q) || self.fields.iter().any(|f| f.0 == q))
+    }
+}
+
 /// 루프 불변식 후보
 #[derive(Clone, Debug)]
 enum Cand {
@@ -236,6 +275,7 @@ enum Cand {
     State(usize, bool),
     Local(usize, bool),
     Count(usize, bool),
+    Sum(usize, bool),
     Field(usize, usize, usize, bool),
 }
 
@@ -305,13 +345,55 @@ struct Vc<'a> {
     /// 0보다 크면 의무를 기록하지 않는다 (불변식 추론, 이미 검증된 fn 안)
     dry: usize,
     each: Vec<usize>,
+    sums: Vec<Sum<'a>>,
+    /// 식 속의 집계(주소) → 합의 번호
+    sum_of: HashMap<*const Agg, usize>,
+    bits: Vec<(F, Lin)>,
     use_step: bool,
     stop: bool,
     halted: bool,
 }
 
 impl<'a> Vc<'a> {
-    fn new(p: &'a Program, unit: String, stop: bool) -> Vc<'a> {
+    /// body, own: 이 단위가 실행하는 문장과 식 (그 지역 이름과 함께)
+    fn new(p: &'a Program, unit: String, stop: bool, body: Option<&'a Body>, own: &[(&'a [Local], &'a E)]) -> Vc<'a> {
+        let mut v = Vc::empty(p, unit, stop);
+        p.rules.iter().for_each(|r| v.collect(&r.locals, &r.e));
+        for f in &p.fns {
+            [&f.body].into_iter().chain(&f.requires).chain(&f.ensures).for_each(|e| v.collect(&f.locals, e));
+        }
+        for a in &p.actions {
+            a.requires.iter().for_each(|e| v.collect(&a.body.locals, e));
+        }
+        for b in p.actions.iter().map(|a| &a.body).chain(body) {
+            exprs(&b.stmts, &mut |e| v.collect(&b.locals, e));
+        }
+        own.iter().for_each(|(l, e)| v.collect(l, e));
+        v
+    }
+
+    /// 식 속의 집계 가운데 따라갈 수 있는 것을 등록한다. 본문이 같은 것은 번호도 같다.
+    fn collect(&mut self, names: &'a [Local], e: &'a E) {
+        e.walk(&mut |x| {
+            let K::Agg(a) = &x.k else { return };
+            if self.p.trackable(a).is_err() {
+                return;
+            }
+            let k = self.sums.iter().position(|s| s.over == a.over && same_body(s.body, s.slot, &a.body, a.slot));
+            let k = k.unwrap_or_else(|| {
+                let mut at = vec![(0, 0); names.len()];
+                if let Over::Range(lo, hi) = a.over {
+                    at[a.slot] = (lo as i128, hi as i128);
+                }
+                let (lo, hi) = if a.how == How::Sum { bounds(self.p, &a.body, &at, names) } else { (0, 1) };
+                self.sums.push(Sum { over: a.over, slot: a.slot, body: &a.body, names, lo, hi, reads: self.p.reads(&a.body), text: &a.text });
+                self.sums.len() - 1
+            });
+            self.sum_of.insert(&**a, k);
+        });
+    }
+
+    fn empty(p: &'a Program, unit: String, stop: bool) -> Vc<'a> {
         let each = (0..p.rules.len()).filter(|i| matches!(p.rules[*i].kind, RuleKind::Each(_))).collect();
         Vc {
             p,
@@ -320,7 +402,7 @@ impl<'a> Vc<'a> {
             quotients: HashMap::new(),
             reads: vec![],
             inputs: vec![],
-            old: G { st: vec![], cnt: vec![] },
+            old: G { st: vec![], cnt: vec![], sum: vec![] },
             in_old: false,
             unit,
             via: vec![],
@@ -328,6 +410,9 @@ impl<'a> Vc<'a> {
             out: vec![],
             dry: 0,
             each,
+            sums: vec![],
+            sum_of: HashMap::new(),
+            bits: vec![],
             use_step: false,
             stop,
             halted: false,
@@ -371,14 +456,20 @@ impl<'a> Vc<'a> {
         let st = self.p.states.iter().map(|s| s.ty).collect::<Vec<_>>().iter().map(|t| self.typed(t)).collect();
         let caps: Vec<i128> = self.p.pools.iter().map(|p| p.cap as i128).collect();
         let cnt = caps.into_iter().map(|c| self.fresh(0, c)).collect();
-        self.world_at(G { st, cnt })
+        let mut w = self.world_at(G { st, cnt, sum: vec![con(0); self.sums.len()] });
+        for k in 0..self.sums.len() {
+            w.g.sum[k] = self.any_sum(&mut w, k);
+        }
+        self.old = w.g.clone();
+        w.snap.fill(w.g.clone());
+        w
     }
     fn world_at(&mut self, g: G) -> W {
         self.old = g.clone();
         W {
             snap: vec![g.clone(); self.each.len()],
             g,
-            cache: vec![vec![]; self.p.arrays.len()],
+            cells: vec![Cells::default(); self.p.arrays.len()],
             frames: vec![],
             facts: vec![],
         }
@@ -591,6 +682,25 @@ impl<'a> Vc<'a> {
                 }
             }
         }
+        for (i, s) in self.sums.iter().enumerate() {
+            let (a, b) = (&self.old.sum[i], &w.g.sum[i]);
+            if relevant(&V::I(a.clone())) || relevant(&V::I(b.clone())) {
+                // any/all/count는 모두 "본문이 참인 자리의 수"로 보여 준다
+                let name = match s.text.find('(') {
+                    Some(at) if s.lo == 0 && s.hi == 1 => format!("count{}", &s.text[at..]),
+                    _ => s.text.to_string(),
+                };
+                before.insert(name.clone(), (lin(a) as i64).into());
+                if a != b {
+                    now.insert(name, (lin(b) as i64).into());
+                }
+            }
+        }
+        for (d, c) in self.p.arrays.iter().zip(&w.cells) {
+            for (i, v) in c.known.iter().filter(|x| relevant(&x.1)) {
+                local.insert(format!("{}[{}]", d.name, lin(i)), show(d.ty.kind, v));
+            }
+        }
         for (frame, names) in w.frames.iter().zip(&self.names) {
             for (slot, l) in frame.iter().zip(names.iter()) {
                 match slot {
@@ -624,20 +734,20 @@ impl<'a> Vc<'a> {
     }
 
     // ── 식 ──
-    fn int(&mut self, w: &mut W, e: &E) -> Lin {
+    fn int(&mut self, w: &mut W, e: &'a E) -> Lin {
         match self.ev(w, e) {
             V::I(l) => l,
             V::B(_) => con(0),
         }
     }
-    fn bool(&mut self, w: &mut W, e: &E) -> F {
+    fn bool(&mut self, w: &mut W, e: &'a E) -> F {
         match self.ev(w, e) {
             V::B(f) => f,
             V::I(_) => no(),
         }
     }
     /// 조건 c가 참일 때만 계산되는 식. 새로 생긴 사실을 따로 돌려준다.
-    fn guarded(&mut self, w: &mut W, c: &F, e: &E) -> (V, Vec<F>) {
+    fn guarded(&mut self, w: &mut W, c: &F, e: &'a E) -> (V, Vec<F>) {
         let n = w.facts.len();
         w.facts.push(c.clone());
         let v = self.ev(w, e);
@@ -788,7 +898,7 @@ impl<'a> Vc<'a> {
         V::I(x)
     }
 
-    fn ev(&mut self, w: &mut W, e: &E) -> V {
+    fn ev(&mut self, w: &mut W, e: &'a E) -> V {
         let loc = e.loc;
         let elem = |w: &W, s: usize| match &w.frames.last().unwrap()[s] {
             Slot::E(e) => e.clone(),
@@ -827,16 +937,7 @@ impl<'a> Vc<'a> {
                     self.reads.push((*a, i, con(0), v.clone()));
                     return v;
                 }
-                if !self.in_old {
-                    if let Some(x) = w.cache[*a].iter().find(|x| x.0 == i) {
-                        return x.1.clone();
-                    }
-                }
-                let v = self.typed(&d.ty);
-                if !self.in_old {
-                    w.cache[*a].push((i, v.clone()));
-                }
-                v
+                if self.in_old { self.typed(&d.ty) } else { self.cell(w, *a, &i) }
             }
             K::Map(m, x, y) => {
                 let (x, y) = (self.int(w, x), self.int(w, y));
@@ -1029,19 +1130,23 @@ impl<'a> Vc<'a> {
                 self.leave(w);
                 v
             }
-            K::Any(pool, slot, c) => {
-                let n = w.facts.len();
-                let el = self.element(w, *pool);
-                w.frames.last_mut().unwrap()[*slot] = Slot::E(el);
-                self.bool(w, c); // 조건 안의 의무
-                w.facts.truncate(n);
-                w.frames.last_mut().unwrap()[*slot] = Slot::None;
-                let b = self.flag();
-                let cnt = if self.in_old { &self.old } else { &w.g }.cnt[*pool].clone();
-                let F::Le(l) = &b else { unreachable!() };
-                let x = Lin { t: vec![(l.t[0].0, 1)], c: 0 };
-                self.define(&x, or(vec![not(&b), leq(&con(1), &cnt)]));
-                V::B(b)
+            K::Agg(a) => {
+                let known = self.sum_of.get(&(&**a as *const Agg)).copied();
+                let (lo, hi) = if self.dry == 0 || known.is_none() { self.gather_ok(w, a) } else { (0, 0) };
+                let g = if self.in_old { &self.old } else { &w.g };
+                let size = match a.over {
+                    Over::Pool(q) => g.cnt[q].clone(),
+                    Over::Range(x, y) => con((y - x + 1) as i128),
+                };
+                let total = match known {
+                    Some(k) => g.sum[k].clone(),
+                    None => self.free_sum(w, &size, lo, hi),
+                };
+                match a.how {
+                    How::Any => V::B(leq(&con(1), &total)),
+                    How::All => V::B(leq(&size, &total)),
+                    How::Count | How::Sum => V::I(total),
+                }
             }
             K::Old(a) => {
                 let keep = std::mem::replace(&mut self.in_old, true);
@@ -1050,6 +1155,351 @@ impl<'a> Vc<'a> {
                 v
             }
         }
+    }
+
+    // ── 배열과 합 ──
+
+    /// 지금 배열 a의 i번 칸. 첨자가 범위 안이라는 것은 이미 의무로 확인했다.
+    fn cell(&mut self, w: &mut W, a: usize, i: &Lin) -> V {
+        if let Some(x) = w.cells[a].known.iter().find(|x| x.0 == *i) {
+            return x.1.clone();
+        }
+        let v = match w.cells[a].rest.clone() {
+            Some(mut v) => {
+                for (j, x) in w.cells[a].known.clone() {
+                    v = self.choose(w, eq(&j, i), &x, &v);
+                }
+                v
+            }
+            None => {
+                let v = self.typed(&self.p.arrays[a].ty);
+                for (j, x) in w.cells[a].known.iter().rev().take(8) {
+                    let f = or(vec![not(&eq(j, i)), same(x, &v)]);
+                    if !is_true(&f) {
+                        w.facts.push(f);
+                    }
+                }
+                v
+            }
+        };
+        w.cells[a].known.push((i.clone(), v.clone()));
+        for k in 0..self.sums.len() {
+            if self.sums[k].reads.arrays.contains(&a) {
+                self.share(w, k, &Slot::V(V::I(i.clone())));
+            }
+        }
+        v
+    }
+
+    /// 참이면 1, 거짓이면 0
+    fn bit(&mut self, f: &F) -> Lin {
+        if is_true(f) || is_false(f) {
+            return con(is_true(f) as i128);
+        }
+        if let F::Le(l) = f {
+            if let [(v, a)] = l.t[..] {
+                if (self.vars[v as usize].lo, self.vars[v as usize].hi) == (0, 1) {
+                    let (x, y) = ((l.c <= 0) as i128, (l.c + a <= 0) as i128);
+                    return add(&con(x), &Lin { t: vec![(v, 1)], c: 0 }, y - x);
+                }
+            }
+        }
+        if let Some(x) = self.bits.iter().find(|x| x.0 == *f) {
+            return x.1.clone();
+        }
+        let z = self.fresh(0, 1);
+        let on = leq(&con(1), &z);
+        self.define(&z, iff(&on, f));
+        self.bits.push((f.clone(), z.clone()));
+        z
+    }
+
+    /// 자리가 합 k의 범위 안이고 (원소라면) 살아 있는가
+    fn inside(&self, k: usize, at: &Slot) -> F {
+        match (self.sums[k].over, at) {
+            (Over::Range(lo, hi), Slot::V(V::I(i))) => and(vec![leq(&con(lo as i128), i), leq(i, &con(hi as i128))]),
+            (Over::Pool(_), Slot::E(e)) => e.alive.clone(),
+            _ => unreachable!("자리의 종류"),
+        }
+    }
+
+    /// 합 k의 본문을 한 자리에서 계산한 값
+    fn term(&mut self, w: &mut W, k: usize, at: &Slot) -> Lin {
+        let (names, slot, body) = (self.sums[k].names, self.sums[k].slot, self.sums[k].body);
+        let mut at = at.clone();
+        match &mut at {
+            // 배열의 칸은 먼저 읽어 둔다: 거기서 얻는 사실은 남아야 한다
+            Slot::V(V::I(i)) => {
+                for a in self.sums[k].reads.arrays.clone() {
+                    self.cell(w, a, i);
+                }
+            }
+            Slot::E(e) => e.alive = yes(),
+            _ => {}
+        }
+        let n = w.facts.len();
+        self.enter(w, names);
+        w.frames.last_mut().unwrap()[slot] = at;
+        self.dry += 1;
+        let v = self.ev(w, body);
+        self.dry -= 1;
+        self.leave(w);
+        w.facts.truncate(n);
+        match v {
+            V::I(l) => l,
+            V::B(f) => self.bit(&f),
+        }
+    }
+
+    /// 한 자리의 값과 합의 관계: 합에서 그 자리를 뺀 나머지는 자리마다 lo..hi 이다.
+    /// 합 k가 지금 상태의 값일 때만 부른다.
+    fn share(&mut self, w: &mut W, k: usize, at: &Slot) {
+        let v = self.term(w, k, at);
+        let (lo, hi) = (self.sums[k].lo, self.sums[k].hi);
+        let others = add(&self.size(&w.g, k), &con(1), -1);
+        let rest = add(&w.g.sum[k], &v, -1);
+        let f = or(vec![not(&self.inside(k, at)), and(vec![leq(&scale(&others, lo), &rest), leq(&rest, &scale(&others, hi))])]);
+        if !is_true(&f) {
+            w.facts.push(f);
+        }
+    }
+
+    /// 합들이 바뀐 뒤, 이미 아는 칸과 열린 원소들의 관계를 새 합으로 다시 적는다.
+    /// 칸을 읽다가 다른 합의 관계도 적을 수 있으므로, 바뀐 합을 모두 새 값으로 바꾼 다음에 부른다.
+    fn reshare(&mut self, w: &mut W, ks: &[usize]) {
+        for k in ks {
+            let mut at: Vec<Slot> = vec![];
+            match self.sums[*k].over {
+                Over::Pool(q) => at.extend(self.open(w).into_iter().filter(|x| x.2.pool == q).map(|x| Slot::E(x.2))),
+                Over::Range(..) => {
+                    for a in &self.sums[*k].reads.arrays {
+                        for (i, _) in w.cells[*a].known.iter().rev().take(8) {
+                            if !at.iter().any(|x| matches!(x, Slot::V(V::I(j)) if j == i)) {
+                                at.push(Slot::V(V::I(i.clone())));
+                            }
+                        }
+                    }
+                }
+            }
+            at.iter().for_each(|x| self.share(w, *k, x));
+        }
+    }
+
+    fn size(&self, g: &G, k: usize) -> Lin {
+        match self.sums[k].over {
+            Over::Pool(q) => g.cnt[q].clone(),
+            Over::Range(lo, hi) => con((hi - lo + 1) as i128),
+        }
+    }
+
+    /// size개의 lo..hi 를 더한, 그 밖에는 모르는 값
+    fn free_sum(&mut self, w: &mut W, size: &Lin, lo: i128, hi: i128) -> Lin {
+        let n = self.range(size);
+        let v = self.fresh((n.0 * lo).min(n.1 * lo), (n.0 * hi).max(n.1 * hi));
+        let f = and(vec![leq(&scale(size, lo), &v), leq(&v, &scale(size, hi))]);
+        if !size.t.is_empty() && !is_true(&f) {
+            w.facts.push(f);
+        }
+        v
+    }
+    fn any_sum(&mut self, w: &mut W, k: usize) -> Lin {
+        let (size, lo, hi) = (self.size(&w.g, k), self.sums[k].lo, self.sums[k].hi);
+        self.free_sum(w, &size, lo, hi)
+    }
+
+    /// 임의의 자리 하나 (범위의 첨자, 또는 지금 살아 있는 원소)
+    fn anywhere(&mut self, w: &mut W, over: Over) -> Slot {
+        match over {
+            Over::Range(lo, hi) => Slot::V(V::I(self.fresh(lo as i128, hi as i128))),
+            Over::Pool(q) => Slot::E(self.element(w, q)),
+        }
+    }
+
+    /// 집계의 본문이 모든 자리에서 계산 가능한가. 본문 값의 범위를 돌려준다.
+    fn gather_ok(&mut self, w: &mut W, a: &'a Agg) -> (i128, i128) {
+        let (n, cells) = (w.facts.len(), w.cells.clone());
+        let at = match a.over {
+            // system이 시작할 때의 원소에 대해서는 타입밖에 모른다고 본다
+            Over::Pool(pool) if self.in_old => {
+                let d = &self.p.pools[pool];
+                let f = d.fields.iter().map(|f| self.typed(&f.1)).collect();
+                Slot::E(El { pool, id: self.fresh(0, d.cap as i128 - 1), alive: yes(), f })
+            }
+            over => self.anywhere(w, over),
+        };
+        w.frames.last_mut().unwrap()[a.slot] = at;
+        let v = self.ev(w, &a.body);
+        w.facts.truncate(n);
+        w.cells = cells;
+        w.frames.last_mut().unwrap()[a.slot] = Slot::None;
+        match v {
+            V::I(l) => self.range(&l),
+            V::B(_) => (0, 1),
+        }
+    }
+
+    /// 한 자리의 값이 a에서 b로 바뀐 만큼 합을 옮긴다
+    fn nudge(&mut self, w: &mut W, k: usize, on: F, a: &Lin, b: &Lin) {
+        let d = add(b, a, -1);
+        if let V::I(d) = self.choose(w, on, &V::I(d), &V::I(con(0))) {
+            w.g.sum[k] = add(&w.g.sum[k], &d, 1);
+        }
+    }
+
+    /// a[i] = v
+    fn put(&mut self, w: &mut W, a: usize, i: Lin, v: V) {
+        let at = Slot::V(V::I(i.clone()));
+        let ks: Vec<usize> = (0..self.sums.len()).filter(|k| self.sums[*k].reads.arrays.contains(&a)).collect();
+        if !ks.is_empty() {
+            self.cell(w, a, &i);
+        }
+        let before: Vec<Lin> = ks.iter().map(|k| self.term(w, *k, &at)).collect();
+        let mut known = vec![];
+        let old = std::mem::take(&mut w.cells[a].known);
+        let n = old.len();
+        for (at, (j, x)) in old.into_iter().enumerate() {
+            let hit = eq(&j, &i);
+            if is_true(&hit) {
+                continue;
+            }
+            // 같은 칸인지 모르는 것이 너무 많으면 오래된 것은 잊는다
+            if !is_false(&hit) && at + 8 < n {
+                w.cells[a].rest = None;
+                continue;
+            }
+            let x = self.choose(w, hit, &v, &x);
+            known.push((j, x));
+        }
+        known.push((i, v));
+        w.cells[a].known = known;
+        for (k, b) in ks.iter().zip(&before) {
+            let after = self.term(w, *k, &at);
+            let on = self.inside(*k, &at);
+            self.nudge(w, *k, on, b, &after);
+        }
+        self.reshare(w, &ks);
+    }
+
+    /// 배열 a의 모든 칸이 v가 된다
+    fn fill(&mut self, w: &mut W, a: usize, v: V) {
+        w.cells[a] = Cells { known: vec![], rest: Some(v) };
+        // 합들이 아직 옛 값이므로 계산은 사본에서만 하고 거기서 생긴 사실은 버린다
+        let ks: Vec<usize> = (0..self.sums.len()).filter(|k| self.sums[*k].reads.arrays.contains(&a)).collect();
+        let mut next = vec![];
+        for k in ks.iter().copied() {
+            let Over::Range(lo, hi) = self.sums[k].over else { unreachable!() };
+            let n = (hi - lo + 1) as i128;
+            let mut t = w.clone();
+            let at = self.anywhere(&mut t, self.sums[k].over);
+            let v = self.term(&mut t, k, &at);
+            let r = self.range(&v);
+            next.push(if r.0 == r.1 {
+                Some(con(n * r.0))
+            } else if self.sums[k].reads.arrays.len() == 1 && only_index(self.sums[k].body, self.sums[k].slot, self.p) {
+                Some(scale(&v, n)) // 자리마다 같은 값
+            } else if n <= 4096 {
+                let mut sum = con(0);
+                for i in lo..=hi {
+                    let i = con(i as i128);
+                    for (b, c) in t.cells.iter_mut().enumerate() {
+                        let c0 = &w.cells[b];
+                        let rest = if c0.known.is_empty() { c0.rest.clone() } else { None };
+                        *c = Cells { known: c0.known.iter().filter(|x| x.0 == i).cloned().collect(), rest };
+                    }
+                    t.facts.truncate(w.facts.len());
+                    let v = self.term(&mut t, k, &Slot::V(V::I(i)));
+                    sum = add(&sum, &v, 1);
+                    if sum.t.len() > 32 {
+                        break;
+                    }
+                }
+                (sum.t.len() <= 32).then_some(sum)
+            } else {
+                None
+            });
+        }
+        for (k, sum) in ks.iter().zip(next) {
+            w.g.sum[*k] = match sum {
+                Some(l) => l,
+                None => self.any_sum(w, *k),
+            };
+        }
+        self.reshare(w, &ks);
+    }
+
+    /// 전역 상태 하나를 바꾼다. 본문이 그것을 읽는 합은 자리마다 어떻게 바뀌는지 보고 새 값을 정한다.
+    fn set_state(&mut self, w: &mut W, i: usize, v: V) {
+        let mut next = vec![];
+        for k in 0..self.sums.len() {
+            if w.g.st[i] == v || !self.sums[k].reads.states.contains(&i) {
+                continue;
+            }
+            let mut t = w.clone();
+            let at = self.anywhere(&mut t, self.sums[k].over);
+            let a = self.term(&mut t, k, &at);
+            t.g.st[i] = v.clone();
+            let b = self.term(&mut t, k, &at);
+            let (old, size, r) = (w.g.sum[k].clone(), self.size(&w.g, k), self.range(&b));
+            let (lo, hi) = (self.sums[k].lo, self.sums[k].hi);
+            let up = a == b || self.holds(&t, &leq(&a, &b));
+            let down = a == b || self.holds(&t, &leq(&b, &a));
+            next.push((k, if up && down {
+                old
+            } else if r.0 == r.1 {
+                scale(&size, r.0)
+            } else if self.holds(&t, &leq(&con(hi), &b)) {
+                scale(&size, hi)
+            } else if self.holds(&t, &leq(&b, &con(lo))) {
+                scale(&size, lo)
+            } else {
+                let x = self.any_sum(w, k);
+                if up {
+                    w.facts.push(leq(&old, &x));
+                }
+                if down {
+                    w.facts.push(leq(&x, &old));
+                }
+                x
+            }));
+        }
+        w.g.st[i] = v;
+        let ks: Vec<usize> = next.iter().map(|x| x.0).collect();
+        for (k, x) in next {
+            w.g.sum[k] = x;
+        }
+        self.reshare(w, &ks);
+    }
+
+    /// 풀 q의 원소 하나가 a에서 b로 바뀐다 (생겨나면 a가, 사라지면 b가 없다). change는 그 변화를 상태에 적용한다.
+    fn set_element(&mut self, w: &mut W, q: usize, a: Option<&El>, b: Option<&El>, change: impl FnOnce(&mut Self, &mut W)) {
+        let ks: Vec<usize> = (0..self.sums.len()).filter(|k| self.sums[*k].over == Over::Pool(q)).collect();
+        let mut before = vec![];
+        for k in &ks {
+            before.push(match a {
+                Some(e) => {
+                    self.share(w, *k, &Slot::E(e.clone()));
+                    self.term(w, *k, &Slot::E(e.clone()))
+                }
+                None => con(0),
+            });
+        }
+        let counts = w.g.cnt.clone();
+        change(self, w);
+        let on = a.or(b).map_or(yes(), |e| e.alive.clone());
+        for (k, x) in ks.iter().zip(&before) {
+            let after = match b {
+                Some(e) => self.term(w, *k, &Slot::E(e.clone())),
+                None => con(0),
+            };
+            self.nudge(w, *k, on.clone(), x, &after);
+        }
+        // 본문이 개수를 읽으면 다른 자리의 값도 바뀐다
+        let shaken: Vec<usize> = (0..self.sums.len()).filter(|k| self.sums[*k].reads.cnts.iter().any(|c| counts[*c] != w.g.cnt[*c])).collect();
+        for k in &shaken {
+            w.g.sum[*k] = self.any_sum(w, *k);
+        }
+        self.reshare(w, &ks);
+        self.reshare(w, &shaken);
     }
 
     // ── 풀 ──
@@ -1073,6 +1523,11 @@ impl<'a> Vc<'a> {
             }
         }
         w.facts.push(leq(&con(1), &w.g.cnt[pool]));
+        for k in 0..self.sums.len() {
+            if self.sums[k].over == Over::Pool(pool) {
+                self.share(w, k, &Slot::E(el.clone()));
+            }
+        }
         el
     }
 
@@ -1099,8 +1554,11 @@ impl<'a> Vc<'a> {
         for j in 0..self.each.len() {
             let r = self.each[j];
             let RuleKind::Each(pool) = self.p.rules[r].kind else { unreachable!() };
-            let (ss, cs) = mentions(self.p, &self.p.rules[r].e);
-            let moved = ss.iter().any(|i| w.snap[j].st[*i] != w.g.st[*i]) || cs.iter().any(|i| w.snap[j].cnt[*i] != w.g.cnt[*i]);
+            let (rs, sums) = self.reads(&self.p.rules[r].e);
+            let old = &w.snap[j];
+            let moved = rs.states.iter().any(|i| old.st[*i] != w.g.st[*i])
+                || rs.cnts.iter().any(|i| old.cnt[*i] != w.g.cnt[*i])
+                || sums.iter().any(|i| old.sum[*i] != w.g.sum[*i]);
             if moved && self.dry == 0 {
                 let mut t = w.clone();
                 let el = self.element(&mut t, pool);
@@ -1126,6 +1584,20 @@ impl<'a> Vc<'a> {
                 self.oblige(w, goal, "V12", loc, || what, Some(r));
             }
         }
+    }
+
+    /// 식이 읽는 전역 값과 합 (fn 안까지)
+    fn reads(&self, e: &E) -> (Reads, BTreeSet<usize>) {
+        fn go(v: &Vc, e: &E, out: &mut BTreeSet<usize>) {
+            e.walk(&mut |x| match &x.k {
+                K::Agg(a) => out.extend(v.sum_of.get(&(&**a as *const Agg))),
+                K::Call(f, _) => go(v, &v.p.fns[*f].body, out),
+                _ => {}
+            });
+        }
+        let mut sums = BTreeSet::new();
+        go(self, e, &mut sums);
+        (self.p.reads(e), sums)
     }
 
     fn open(&self, w: &W) -> Vec<(usize, usize, El)> {
@@ -1171,25 +1643,30 @@ impl<'a> Vc<'a> {
             S::SetState(i, e) => {
                 let v = self.ev(w, e);
                 let d = &self.p.states[*i];
-                w.g.st[*i] = self.fit(w, v, &d.ty, loc, &d.name);
+                let v = self.fit(w, v, &d.ty, loc, &d.name);
+                self.set_state(w, *i, v);
             }
             S::SetField(slot, f, e) => {
                 let v = self.ev(w, e);
                 let Slot::E(me) = w.frames[top][*slot].clone() else { unreachable!() };
                 let d = &self.p.pools[me.pool].fields[*f];
                 let v = self.fit(w, v, &d.1, loc, &format!("{}.{}", self.names[top][*slot].name, d.0));
-                // 바깥 반복의 원소가 같은 원소일 수 있다
-                for (i, j, other) in self.open(w) {
-                    if other.pool == me.pool && (i, j) != (top, *slot) {
-                        let new = self.choose(w, eq(&other.id, &me.id), &v, &other.f[*f]);
-                        if let Slot::E(x) = &mut w.frames[i][j] {
-                            x.f[*f] = new;
+                let mut new = me.clone();
+                new.f[*f] = v.clone();
+                self.set_element(w, me.pool, Some(&me), Some(&new), |vc, w| {
+                    // 바깥 반복의 원소가 같은 원소일 수 있다
+                    for (i, j, other) in vc.open(w) {
+                        if other.pool == me.pool && (i, j) != (top, *slot) {
+                            let new = vc.choose(w, eq(&other.id, &me.id), &v, &other.f[*f]);
+                            if let Slot::E(x) = &mut w.frames[i][j] {
+                                x.f[*f] = new;
+                            }
                         }
                     }
-                }
-                if let Slot::E(x) = &mut w.frames[top][*slot] {
-                    x.f[*f] = v;
-                }
+                    if let Slot::E(x) = &mut w.frames[top][*slot] {
+                        x.f[*f] = v.clone();
+                    }
+                });
             }
             S::SetArr(a, i, e) => {
                 let i = self.int(w, i);
@@ -1199,13 +1676,13 @@ impl<'a> Vc<'a> {
                 self.oblige(w, g, "V02", loc, || format!("`{}` 의 첨자가 0 to {} 을(를) 벗어날 수 있음", d.name, n - 1), None);
                 let v = self.ev(w, e);
                 let v = self.fit(w, v, &d.ty, loc, &d.name);
-                w.cache[*a] = vec![(i, v)];
+                self.put(w, *a, i, v);
             }
             S::Fill(a, e) => {
                 let v = self.ev(w, e);
                 let d = &self.p.arrays[*a];
-                self.fit(w, v, &d.ty, loc, &d.name);
-                w.cache[*a].clear();
+                let v = self.fit(w, v, &d.ty, loc, &d.name);
+                self.fill(w, *a, v);
             }
             S::If(c, a, b) => {
                 let c = self.bool(w, c);
@@ -1234,8 +1711,8 @@ impl<'a> Vc<'a> {
                     let mut a = w.clone();
                     a.facts.push(room.clone());
                     self.sync(&mut a, loc);
-                    a.g.cnt[*pool] = add(&a.g.cnt[*pool], &con(1), 1);
                     let el = El { pool: *pool, id: self.fresh(0, d.cap as i128 - 1), alive: yes(), f: vs };
+                    self.set_element(&mut a, *pool, None, Some(&el), |_, w| w.g.cnt[*pool] = add(&w.g.cnt[*pool], &con(1), 1));
                     self.element_ok(&mut a, &el, loc);
                     outs.push(a);
                 }
@@ -1251,20 +1728,31 @@ impl<'a> Vc<'a> {
                 let Slot::E(me) = w.frames[top][*slot].clone() else { unreachable!() };
                 let n = &self.names[top][*slot].name;
                 self.oblige(w, me.alive.clone(), "V06", loc, || format!("`{n}` 이(가) 이미 죽었을 수 있음"), None);
-                for (i, j, other) in self.open(w) {
-                    if other.pool != me.pool {
-                        continue;
-                    }
-                    let alive = if (i, j) == (top, *slot) { no() } else { and(vec![other.alive.clone(), not(&eq(&other.id, &me.id))]) };
-                    if let Slot::E(x) = &mut w.frames[i][j] {
-                        x.alive = alive;
-                    }
-                }
                 w.facts.push(leq(&con(1), &w.g.cnt[me.pool]));
-                w.g.cnt[me.pool] = add(&w.g.cnt[me.pool], &con(1), -1);
+                self.set_element(w, me.pool, Some(&me), None, |vc, w| {
+                    for (i, j, other) in vc.open(w) {
+                        if other.pool != me.pool {
+                            continue;
+                        }
+                        let alive = if (i, j) == (top, *slot) { no() } else { and(vec![other.alive.clone(), not(&eq(&other.id, &me.id))]) };
+                        if let Slot::E(x) = &mut w.frames[i][j] {
+                            x.alive = alive;
+                        }
+                    }
+                    w.g.cnt[me.pool] = add(&w.g.cnt[me.pool], &con(1), -1);
+                });
             }
             S::Clear(pool) => {
                 w.g.cnt[*pool] = con(0);
+                let shaken: Vec<usize> = (0..self.sums.len()).filter(|k| self.sums[*k].reads.cnts.contains(pool)).collect();
+                for k in 0..self.sums.len() {
+                    if self.sums[k].over == Over::Pool(*pool) {
+                        w.g.sum[k] = con(0);
+                    } else if shaken.contains(&k) {
+                        w.g.sum[k] = self.any_sum(w, k);
+                    }
+                }
+                self.reshare(w, &shaken);
                 for j in 0..self.each.len() {
                     if self.p.rules[self.each[j]].kind == RuleKind::Each(*pool) {
                         w.snap[j] = w.g.clone(); // 원소가 없으므로 공허하게 성립
@@ -1297,7 +1785,7 @@ impl<'a> Vc<'a> {
                 self.via.pop();
                 self.leave(w);
             }
-            S::Play(_) => {}
+            S::Play(_) | S::Music(_) => {}
             S::Draw(_, es, parts) => {
                 for e in es {
                     self.ev(w, e);
@@ -1389,6 +1877,7 @@ impl<'a> Vc<'a> {
         let merge_g = |vc: &mut Self, gs: Vec<&G>, m: &mut dyn FnMut(&mut Self, Vec<V>) -> V| G {
             st: (0..gs[0].st.len()).map(|i| m(vc, gs.iter().map(|g| g.st[i].clone()).collect())).collect(),
             cnt: (0..gs[0].cnt.len()).map(|i| num(m(vc, gs.iter().map(|g| V::I(g.cnt[i].clone())).collect()))).collect(),
+            sum: (0..gs[0].sum.len()).map(|i| num(m(vc, gs.iter().map(|g| V::I(g.sum[i].clone())).collect()))).collect(),
         };
         w.g = merge_g(self, outs.iter().map(|o| &o.g).collect(), &mut m);
         for j in 0..w.snap.len() {
@@ -1412,9 +1901,19 @@ impl<'a> Vc<'a> {
                 w.frames[i][j] = slot;
             }
         }
-        for a in 0..w.cache.len() {
-            let first = outs[0].cache[a].clone();
-            w.cache[a] = first.into_iter().filter(|x| outs.iter().all(|o| o.cache[a].contains(x))).collect();
+        for a in 0..w.cells.len() {
+            // 모든 갈래가 아는 칸만 남긴다. 한 갈래만 아는 칸이 있으면 나머지 칸에 대해서는 모른다
+            let find = |o: &W, i: &Lin| o.cells[a].known.iter().find(|x| x.0 == *i).map(|x| x.1.clone());
+            let mut c = Cells::default();
+            for (i, _) in &outs[0].cells[a].known {
+                if let Some(vs) = outs.iter().map(|o| find(o, i)).collect::<Option<Vec<V>>>() {
+                    c.known.push((i.clone(), m(self, vs)));
+                }
+            }
+            if outs.iter().all(|o| o.cells[a].rest == outs[0].cells[a].rest && o.cells[a].known.len() == c.known.len()) {
+                c.rest = outs[0].cells[a].rest.clone();
+            }
+            w.cells[a] = c;
         }
         w.facts.push(or(extra.into_iter().map(and).collect()));
     }
@@ -1488,8 +1987,13 @@ impl<'a> Vc<'a> {
             }
         }
         for a in &m.arrays {
-            w.cache[*a].clear();
+            w.cells[*a] = Cells::default();
         }
+        let moved: Vec<usize> = (0..self.sums.len()).filter(|k| m.moves(&self.sums[*k])).collect();
+        for k in &moved {
+            w.g.sum[*k] = self.any_sum(&mut w, *k);
+        }
+        self.reshare(&mut w, &moved);
         for s in &mut w.snap {
             *s = w.g.clone();
         }
@@ -1499,8 +2003,11 @@ impl<'a> Vc<'a> {
     fn candidates(&self, w: &W, m: &Mods, head: &Head) -> Vec<Cand> {
         let mut v = vec![];
         for (r, d) in self.p.rules.iter().enumerate() {
-            let (ss, cs) = mentions(self.p, &d.e);
-            let hit = ss.iter().any(|i| m.states.contains(i)) || cs.iter().any(|i| m.cnts.contains(i));
+            let (rs, sums) = self.reads(&d.e);
+            let hit = !rs.states.is_disjoint(&m.states)
+                || !rs.cnts.is_disjoint(&m.cnts)
+                || !rs.arrays.is_disjoint(&m.arrays)
+                || sums.iter().any(|k| m.moves(&self.sums[*k]));
             match d.kind {
                 RuleKind::Always if hit => v.push(Cand::Rule(r)),
                 RuleKind::Step if hit && self.use_step => v.push(Cand::Rule(r)),
@@ -1520,6 +2027,7 @@ impl<'a> Vc<'a> {
         for up in [true, false] {
             v.extend(m.states.iter().filter(|i| self.p.states[**i].ty.kind == Kind::Int).map(|i| Cand::State(*i, up)));
             v.extend(m.cnts.iter().map(|i| Cand::Count(*i, up)));
+            v.extend((0..self.sums.len()).filter(|k| m.moves(&self.sums[*k])).map(|k| Cand::Sum(k, up)));
             v.extend(m.locals.iter().filter(|i| matches!(w.frames[top][**i], Slot::V(V::I(_)))).map(|i| Cand::Local(*i, up)));
             for (i, j, e) in self.open(w) {
                 for (q, f) in &m.fields {
@@ -1546,6 +2054,7 @@ impl<'a> Vc<'a> {
             }
             Cand::State(i, up) => order(&entry.g.st[*i], &w.g.st[*i], *up),
             Cand::Count(i, up) => order(&V::I(entry.g.cnt[*i].clone()), &V::I(w.g.cnt[*i].clone()), *up),
+            Cand::Sum(i, up) => order(&V::I(entry.g.sum[*i].clone()), &V::I(w.g.sum[*i].clone()), *up),
             Cand::Local(i, up) => {
                 let top = w.frames.len() - 1;
                 match (&entry.frames[top][*i], &w.frames[top][*i]) {
@@ -1560,7 +2069,7 @@ impl<'a> Vc<'a> {
         }
     }
 
-    fn repeat(&mut self, w: &mut W, head: Head, keep: &'a [E], body: &'a [St], loc: Loc) {
+    fn repeat(&mut self, w: &mut W, head: Head<'a>, keep: &'a [E], body: &'a [St], loc: Loc) {
         let top = w.frames.len() - 1;
         let mut m = Mods::default();
         let locals = self.names[top];
@@ -1766,22 +2275,54 @@ impl<'a> Vc<'a> {
 
     fn start(&mut self) {
         let g = G {
-            st: self
-                .p
-                .states
-                .iter()
-                .map(|s| match s.ty.kind {
-                    Kind::Bool => V::B(if s.init != 0 { yes() } else { no() }),
-                    _ => V::I(con(s.init as i128)),
+            st: (0..self.p.states.len())
+                .map(|i| match &self.p.states[i] {
+                    // 저장 파일에는 범위 안의 무엇이든 들어 있을 수 있다 (범위 밖이면 초깃값을 쓴다)
+                    s if s.saved => self.typed(&s.ty),
+                    s if s.ty.kind == Kind::Bool => V::B(if s.init != 0 { yes() } else { no() }),
+                    s => V::I(con(s.init as i128)),
                 })
                 .collect(),
             cnt: self.p.pools.iter().map(|_| con(0)).collect(),
+            sum: vec![con(0); self.sums.len()],
         };
         let mut w = self.world_at(g);
+        for k in 0..self.sums.len() {
+            w.g.sum[k] = self.initial(&w, k);
+        }
+        self.old = w.g.clone();
+        w.snap.fill(w.g.clone());
+        for (d, c) in self.p.arrays.iter().zip(&mut w.cells) {
+            if d.init.iter().all(|x| *x == d.init[0]) {
+                c.rest = Some(constant(d, 0));
+            } else if d.init.len() <= 16 {
+                c.known = (0..d.init.len()).map(|i| (con(i as i128), constant(d, i))).collect();
+            }
+        }
         self.enter(&mut w, &self.p.start.locals);
         let loc = self.p.start.stmts.first().map_or(Loc::default(), |s| s.loc);
         self.run(&mut w, &self.p.start.stmts, loc, false);
         self.gather();
+    }
+
+    /// 처음 상태에서의 합. 모든 값이 상수이므로 정확히 계산된다.
+    fn initial(&mut self, w: &W, k: usize) -> Lin {
+        let Over::Range(lo, hi) = self.sums[k].over else { return con(0) }; // 풀은 비어 있다
+        let (mut sum, mut t) = (con(0), w.clone());
+        for i in lo..=hi {
+            t.cells.fill(Cells::default());
+            for a in &self.sums[k].reads.arrays {
+                if (0..self.p.arrays[*a].init.len() as i64).contains(&i) {
+                    t.cells[*a].known = vec![(con(i as i128), constant(&self.p.arrays[*a], i as usize))];
+                }
+            }
+            let v = self.term(&mut t, k, &Slot::V(V::I(con(i as i128))));
+            if !v.t.is_empty() {
+                return self.any_sum(&mut t, k);
+            }
+            sum.c += v.c;
+        }
+        sum
     }
 
     fn draw(&mut self) {
@@ -1812,7 +2353,7 @@ impl<'a> Vc<'a> {
     }
 
     /// 명세 식 자체가 언제나 계산 가능한가 (첨자, 나눗셈)
-    fn spec(&mut self, locals: &'a [Local], es: &[&E], elem: Option<usize>) {
+    fn spec(&mut self, locals: &'a [Local], es: &[&'a E], elem: Option<usize>) {
         let mut w = self.world();
         self.enter(&mut w, locals);
         if let Some(pool) = elem {
@@ -1827,20 +2368,45 @@ impl<'a> Vc<'a> {
     }
 }
 
-/// 식이 읽는 전역 상태와 풀 개수 (fn 안까지)
-pub fn mentions(p: &Program, e: &E) -> (BTreeSet<usize>, BTreeSet<usize>) {
-    let (mut s, mut c) = (BTreeSet::new(), BTreeSet::new());
-    e.walk(&mut |x| match &x.k {
-        K::State(i) => drop(s.insert(*i)),
-        K::Count(i) | K::Any(i, ..) => drop(c.insert(*i)),
-        K::Call(f, _) => {
-            let (a, b) = mentions(p, &p.fns[*f].body);
-            s.extend(a);
-            c.extend(b);
+/// 배열 초깃값의 한 칸
+fn constant(d: &ArrD, i: usize) -> V {
+    match d.ty.kind {
+        Kind::Bool => V::B(if d.init[i] != 0 { yes() } else { no() }),
+        _ => V::I(con(d.init[i] as i128)),
+    }
+}
+
+/// 두 집계의 본문이 (도는 이름의 자리만 빼고) 같은 식인가. 따라갈 수 있는 본문에만 쓴다.
+fn same_body(a: &E, i: usize, b: &E, j: usize) -> bool {
+    let two = |x: &E, y: &E| same_body(x, i, y, j);
+    a.kind == b.kind
+        && match (&a.k, &b.k) {
+            (K::Lit(x), K::Lit(y)) => x == y,
+            (K::State(x), K::State(y)) | (K::Count(x), K::Count(y)) => x == y,
+            (K::Local(x), K::Local(y)) | (K::Alive(x), K::Alive(y)) | (K::Id(x), K::Id(y)) => *x == i && *y == j,
+            (K::Field(x, f), K::Field(y, g)) => *x == i && *y == j && f == g,
+            (K::Arr(x, p), K::Arr(y, q)) => x == y && two(p, q),
+            (K::Map(x, p, r), K::Map(y, q, s)) => x == y && two(p, q) && two(r, s),
+            (K::Bin(x, p, r), K::Bin(y, q, s)) => x == y && two(p, q) && two(r, s),
+            (K::Min(p, r), K::Min(q, s)) | (K::Max(p, r), K::Max(q, s)) => two(p, q) && two(r, s),
+            (K::Not(p), K::Not(q)) | (K::Neg(p), K::Neg(q)) | (K::Abs(p), K::Abs(q)) => two(p, q),
+            (K::If(p, r, t), K::If(q, s, u)) => two(p, q) && two(r, s) && two(t, u),
+            (K::Call(x, p), K::Call(y, q)) => x == y && p.len() == q.len() && p.iter().zip(q).all(|(p, q)| two(p, q)),
+            _ => false,
         }
-        _ => {}
-    });
-    (s, c)
+}
+
+/// 본문이 첨자를 바뀌는 배열을 읽는 데만 쓰는가 (그러면 칸의 값이 같을 때 본문의 값도 같다)
+fn only_index(e: &E, slot: usize, p: &Program) -> bool {
+    match &e.k {
+        K::Local(i) => *i != slot,
+        K::Arr(a, i) if !p.arrays[*a].konst && matches!(i.k, K::Local(j) if j == slot) => true,
+        _ => {
+            let mut ok = true;
+            e.each(&mut |x| ok &= only_index(x, slot, p));
+            ok
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1866,42 +2432,44 @@ pub fn verify(p: &Program, u: Unit, stop: bool) -> Vec<Obl> {
     let mut out = vec![];
     match u {
         Unit::Start => {
-            let mut v = Vc::new(p, "start".into(), stop);
+            let mut v = Vc::new(p, "start".into(), stop, Some(&p.start), &[]);
             v.start();
             out = v.out;
         }
         Unit::System(i) => {
             let s = &p.systems[i];
-            let mut v = Vc::new(p, format!("system {}", s.name), stop);
+            let mut v = Vc::new(p, format!("system {}", s.name), stop, Some(&s.body), &[]);
             v.system(s);
             out = v.out;
         }
         Unit::Fn(i) => {
             let f = &p.fns[i];
-            let mut v = Vc::new(p, format!("fn {}", f.name), stop);
+            let mut v = Vc::new(p, format!("fn {}", f.name), stop, None, &[]);
             v.function(f);
             out = v.out;
         }
         Unit::Draw => {
-            let mut v = Vc::new(p, "draw".into(), stop);
+            let mut v = Vc::new(p, "draw".into(), stop, Some(&p.draw), &[]);
             v.draw();
             out = v.out;
         }
         Unit::Specs => {
             for r in &p.rules {
-                let mut v = Vc::new(p, format!("rule {}", r.name), stop);
+                let mut v = Vc::new(p, format!("rule {}", r.name), stop, None, &[]);
                 v.spec(&r.locals, &[&r.e], if let RuleKind::Each(q) = r.kind { Some(q) } else { None });
                 out.extend(v.out);
             }
             for g in &p.goals {
-                let mut v = Vc::new(p, format!("goal {}", g.name), stop);
                 let es: Vec<&E> = std::iter::once(&g.reach).chain(&g.toward).collect();
+                let own: Vec<_> = es.iter().map(|e| (&g.locals[..], *e)).collect();
+                let mut v = Vc::new(p, format!("goal {}", g.name), stop, None, &own);
                 v.spec(&g.locals, &es, None);
                 out.extend(v.out);
             }
             for s in &p.scenarios {
-                let mut v = Vc::new(p, format!("scenario {}", s.name), stop);
                 let es: Vec<&E> = s.steps.iter().filter_map(|x| if let Act::Expect(e) = &x.0 { Some(e) } else { None }).collect();
+                let own: Vec<_> = es.iter().map(|e| (&s.locals[..], *e)).collect();
+                let mut v = Vc::new(p, format!("scenario {}", s.name), stop, None, &own);
                 v.spec(&s.locals, &es, None);
                 out.extend(v.out);
             }
@@ -1950,10 +2518,10 @@ mod tests {
     /// 하나라도 거짓이면 무엇이든 증명될 수 있다.
     #[test]
     fn definitions_hold_on_real_values() {
-        let p = crate::check::load(&[("s".into(), "game \"t\" { screen 64 64 } tick { } draw { }".into(), false)]).1.ok().unwrap();
+        let p = crate::check::load(&[("s".into(), "game \"t\" { screen 64 64 } tick { } draw { }".into(), false)], &Default::default()).1.ok().unwrap();
         let mut r = crate::sim::Rng(11);
         for _ in 0..400 {
-            let mut vc = Vc::new(&p, "t".into(), false);
+            let mut vc = Vc::new(&p, "t".into(), false, None, &[]);
             let (x, y) = (vc.fresh(-9, 14), vc.fresh(-4, 6));
             let cells: Vec<i64> = (0..12).map(|_| r.below(3) as i64).collect();
             // 앞에서 나온 식을 재료로 식을 쌓는다: (종류, 재료 둘, 결과)
@@ -2012,13 +2580,13 @@ mod tests {
     /// 표의 정의를 전수 비교한다: 칸마다 정확히 그 칸의 값 하나만 허용해야 한다.
     #[test]
     fn tables_are_exact() {
-        let p = crate::check::load(&[("s".into(), "game \"t\" { screen 64 64 } tick { } draw { }".into(), false)]).1.ok().unwrap();
+        let p = crate::check::load(&[("s".into(), "game \"t\" { screen 64 64 } tick { } draw { }".into(), false)], &Default::default()).1.ok().unwrap();
         let mut r = crate::sim::Rng(3);
         for _ in 0..400 {
             let (w, h) = (1 + r.below(7) as usize, 1 + r.below(6) as usize);
             let kinds = 1 + r.below(4);
             let cells: Vec<i64> = (0..w * h).map(|_| r.below(kinds) as i64 * 3 - 2).collect();
-            let mut vc = Vc::new(&p, "t".into(), false);
+            let mut vc = Vc::new(&p, "t".into(), false, None, &[]);
             // 첨자의 범위는 표보다 좁을 수도 넓을 수도 있다
             let (a, b) = (r.below(w as u64) as i128, r.below(h as u64) as i128);
             let x = vc.fresh(a - r.below(3) as i128, w as i128 - 1 + r.below(2) as i128);

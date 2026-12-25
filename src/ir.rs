@@ -1,6 +1,7 @@
 //! IR: 이름과 타입이 모두 풀린 프로그램. 검증기(vc.rs)와 코드 생성기(code.rs)가 똑같이 이것을 읽는다.
 
 use crate::diag::Loc;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -69,9 +70,34 @@ pub enum K {
     If(Box<E>, Box<E>, Box<E>),
     Rand(Box<E>, Box<E>),
     Call(usize, Vec<E>),
-    /// 풀, 원소 슬롯, 조건
-    Any(usize, usize, Box<E>),
+    Agg(Box<Agg>),
     Old(Box<E>),
+}
+
+/// 풀이나 수의 범위를 돌며 모으는 식: any, all, count, sum
+#[derive(Clone, Debug)]
+pub struct Agg {
+    pub how: How,
+    pub over: Over,
+    /// 원소 또는 첨자가 담기는 지역 슬롯
+    pub slot: usize,
+    pub body: E,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Any,
+    All,
+    Count,
+    Sum,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Over {
+    Pool(usize),
+    /// 양 끝을 포함하는 상수 범위
+    Range(i64, i64),
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +126,8 @@ pub enum S {
     Assume(E, String),
     Do(usize, Vec<E>),
     Play(usize),
+    /// 배경 음악을 바꾼다. None이면 끈다
+    Music(Option<usize>),
     Draw(Draw, Vec<E>, Vec<Part>),
 }
 
@@ -144,6 +172,8 @@ pub struct StateD {
     pub name: String,
     pub ty: Ty,
     pub init: i64,
+    /// 게임을 꺼도 남는다. 다시 켤 때는 범위 안의 어떤 값이든 될 수 있다
+    pub saved: bool,
 }
 #[derive(Clone, Debug)]
 pub struct PoolD {
@@ -181,6 +211,31 @@ pub struct SoundD {
     pub ms: i64,
     pub volume: i64,
     pub noise: i64,
+}
+/// 배경 음악. 한 칸은 16분음표 하나다.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MusicD {
+    pub name: String,
+    pub tempo: i64,
+    pub volume: i64,
+    pub voices: Vec<(Voice, Vec<Beat>)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Voice {
+    Square,
+    Pulse,
+    Triangle,
+    Drum,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Beat {
+    Rest,
+    /// 앞 음을 이어 간다
+    Hold,
+    /// MIDI 번호 (가운데 도 C4 = 60)
+    Note(u8),
+    /// k 킥, s 스네어, h 하이햇
+    Hit(char),
 }
 #[derive(Clone, Debug)]
 pub struct FnD {
@@ -250,6 +305,7 @@ pub enum Act {
     Hold(u16, i64),
     Mouse(i64, i64),
     Wait(i64),
+    Restart,
     Expect(E),
 }
 #[derive(Clone, Debug)]
@@ -276,6 +332,7 @@ pub struct Program {
     pub maps: Vec<MapD>,
     pub sprites: Vec<SpriteD>,
     pub sounds: Vec<SoundD>,
+    pub musics: Vec<MusicD>,
     pub fns: Vec<FnD>,
     pub actions: Vec<ActD>,
     /// tick 순서
@@ -307,22 +364,154 @@ impl Program {
 }
 
 impl E {
-    /// 이 식이 읽는 것들을 모두 방문한다.
-    pub fn walk(&self, f: &mut dyn FnMut(&E)) {
-        f(self);
+    /// 바로 아래의 식들
+    pub fn each<'a>(&'a self, f: &mut dyn FnMut(&'a E)) {
         match &self.k {
-            K::Arr(_, a) | K::Not(a) | K::Neg(a) | K::Abs(a) | K::Any(_, _, a) | K::Old(a) => a.walk(f),
+            K::Arr(_, a) | K::Not(a) | K::Neg(a) | K::Abs(a) | K::Old(a) => f(a),
+            K::Agg(a) => f(&a.body),
             K::Map(_, a, b) | K::Bin(_, a, b) | K::Min(a, b) | K::Max(a, b) | K::Rand(a, b) => {
-                a.walk(f);
-                b.walk(f);
+                f(a);
+                f(b);
             }
             K::If(a, b, c) => {
-                a.walk(f);
-                b.walk(f);
-                c.walk(f);
+                f(a);
+                f(b);
+                f(c);
             }
-            K::Call(_, v) => v.iter().for_each(|e| e.walk(f)),
+            K::Call(_, v) => v.iter().for_each(f),
             _ => {}
+        }
+    }
+    /// 이 식이 읽는 것들을 모두 방문한다.
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a E)) {
+        f(self);
+        self.each(&mut |x| x.walk(f));
+    }
+}
+
+/// 문장들 속의 모든 식 (keep과 그리기까지)
+pub fn exprs<'a>(b: &'a [St], f: &mut dyn FnMut(&'a E)) {
+    for s in b {
+        match &s.k {
+            S::Let(_, _, e) | S::SetLocal(_, e) | S::SetState(_, e) | S::SetField(_, _, e) | S::Fill(_, e) | S::Assert(e) | S::Assume(e, _) => f(e),
+            S::SetArr(_, a, b) => {
+                f(a);
+                f(b);
+            }
+            S::If(c, a, b) => {
+                f(c);
+                exprs(a, f);
+                exprs(b, f);
+            }
+            S::Match(e, arms) => {
+                f(e);
+                arms.iter().for_each(|a| exprs(&a.1, f));
+            }
+            S::ForPool { keep, body, .. } => {
+                keep.iter().for_each(&mut *f);
+                exprs(body, f);
+            }
+            S::ForRange { lo, hi, keep, body, .. } => {
+                f(lo);
+                f(hi);
+                keep.iter().for_each(&mut *f);
+                exprs(body, f);
+            }
+            S::Spawn(_, es, els) => {
+                es.iter().for_each(&mut *f);
+                exprs(els, f);
+            }
+            S::Do(_, es) => es.iter().for_each(&mut *f),
+            S::Draw(_, es, parts) => {
+                es.iter().for_each(&mut *f);
+                parts.iter().for_each(|p| if let Part::Num(e) = p { f(e) });
+            }
+            S::Kill(_) | S::Clear(_) | S::Play(_) | S::Music(_) => {}
+        }
+    }
+}
+
+/// 식이 읽는 전역 값들 (fn 안까지)
+#[derive(Clone, Debug, Default)]
+pub struct Reads {
+    pub states: BTreeSet<usize>,
+    pub cnts: BTreeSet<usize>,
+    /// 바뀌는 배열
+    pub arrays: BTreeSet<usize>,
+}
+
+impl Program {
+    pub fn reads(&self, e: &E) -> Reads {
+        let mut r = Reads::default();
+        self.reads_in(e, &mut r);
+        r
+    }
+    fn reads_in(&self, e: &E, r: &mut Reads) {
+        e.walk(&mut |x| match &x.k {
+            K::State(i) => drop(r.states.insert(*i)),
+            K::Count(i) => drop(r.cnts.insert(*i)),
+            K::Arr(a, _) if !self.arrays[*a].konst => drop(r.arrays.insert(*a)),
+            K::Agg(a) => {
+                if let Over::Pool(q) = a.over {
+                    r.cnts.insert(q);
+                }
+            }
+            K::Call(f, _) => self.reads_in(&self.fns[*f].body, r),
+            _ => {}
+        });
+    }
+
+    /// 증명기가 변화를 정확히 따라갈 수 있는 집계인가. 아니면 그 까닭.
+    ///
+    /// 본문의 값은 한 자리(첨자 하나, 원소 하나)와 전역 값으로만 정해져야 한다. 그래야 한 자리가
+    /// 바뀔 때 합이 얼마나 바뀌는지를 그 자리만 보고 안다.
+    pub fn trackable(&self, a: &Agg) -> Result<(), &'static str> {
+        let ranged = matches!(a.over, Over::Range(..));
+        self.pointwise(&a.body, &|i| i == a.slot, ranged)
+    }
+    fn pointwise(&self, e: &E, here: &dyn Fn(usize) -> bool, ranged: bool) -> Result<(), &'static str> {
+        let go = |x: &E| self.pointwise(x, here, ranged);
+        match &e.k {
+            K::Local(i) | K::Field(i, _) | K::Alive(i) | K::Id(i) if !here(*i) => Err("바깥의 지역 이름을 읽음"),
+            K::Arr(a, i) if !self.arrays[*a].konst => match i.k {
+                K::Local(j) if here(j) && ranged => Ok(()),
+                _ if ranged => Err("array 를 도는 첨자 그대로가 아닌 곳에서 읽음"),
+                _ => Err("풀을 돌면서 array 를 읽음"),
+            },
+            K::Agg(_) => Err("집계 안에 집계가 있음"),
+            K::Old(_) => Err("집계 안에 old 가 있음. old(count(...)) 처럼 밖에 쓴다"),
+            K::Held(_) | K::Pressed(_) | K::MouseX | K::MouseY | K::Rand(..) => Err("입력이나 난수를 읽음"),
+            K::Call(f, args) => {
+                args.iter().try_for_each(go)?;
+                // 첨자를 그대로 넘긴 매개변수는 fn 안에서도 첨자다
+                let same: Vec<bool> = args.iter().map(|x| matches!(x.k, K::Local(i) if here(i))).collect();
+                self.inside(&self.fns[*f].body, &same, ranged)
+            }
+            K::Arr(_, a) | K::Not(a) | K::Neg(a) | K::Abs(a) => go(a),
+            K::Map(_, a, b) | K::Bin(_, a, b) | K::Min(a, b) | K::Max(a, b) => go(a).and_then(|_| go(b)),
+            K::If(a, b, c) => go(a).and_then(|_| go(b)).and_then(|_| go(c)),
+            K::Lit(_) | K::State(_) | K::Count(_) | K::Local(_) | K::Field(..) | K::Alive(_) | K::Id(_) => Ok(()),
+        }
+    }
+    /// fn 본문: 매개변수는 모두 읽어도 되지만 array는 첨자를 그대로 받은 것으로만 읽는다
+    fn inside(&self, e: &E, same: &[bool], ranged: bool) -> Result<(), &'static str> {
+        let go = |x: &E| self.inside(x, same, ranged);
+        match &e.k {
+            K::Arr(a, i) if !self.arrays[*a].konst => match i.k {
+                K::Local(j) if ranged && same.get(j) == Some(&true) => Ok(()),
+                _ => Err("부르는 fn 이 array 를 도는 첨자 그대로가 아닌 곳에서 읽음"),
+            },
+            K::Agg(_) => Err("집계 안에 집계가 있음"),
+            K::Call(f, args) => {
+                args.iter().try_for_each(go)?;
+                let inner: Vec<bool> = args.iter().map(|x| matches!(x.k, K::Local(i) if same.get(i) == Some(&true))).collect();
+                self.inside(&self.fns[*f].body, &inner, ranged)
+            }
+            K::Old(_) | K::Held(_) | K::Pressed(_) | K::MouseX | K::MouseY | K::Rand(..) => Err("입력이나 난수를 읽음"),
+            K::Arr(_, a) | K::Not(a) | K::Neg(a) | K::Abs(a) => go(a),
+            K::Map(_, a, b) | K::Bin(_, a, b) | K::Min(a, b) | K::Max(a, b) => go(a).and_then(|_| go(b)),
+            K::If(a, b, c) => go(a).and_then(|_| go(b)).and_then(|_| go(c)),
+            K::Lit(_) | K::State(_) | K::Count(_) | K::Local(_) | K::Field(..) | K::Alive(_) | K::Id(_) => Ok(()),
         }
     }
 }
@@ -367,6 +556,21 @@ pub fn bounds(p: &Program, e: &E, loc: &[(i128, i128)], names: &[Local]) -> (i12
             (x.0.min(y.0), x.1.max(y.1))
         }
         K::Rand(x, y) => (b(x).0, b(y).1),
+        K::Agg(a) => {
+            let mut inner = loc.to_vec();
+            if let Over::Range(lo, hi) = a.over {
+                inner[a.slot] = (lo as i128, hi as i128);
+            }
+            let (lo, hi) = match a.how {
+                How::Any | How::All => return (0, 1),
+                How::Count => (0, 1),
+                How::Sum => bounds(p, &a.body, &inner, names),
+            };
+            match a.over {
+                Over::Range(x, y) => ((y - x + 1) as i128 * lo, (y - x + 1) as i128 * hi),
+                Over::Pool(q) => (p.pools[q].cap as i128 * lo.min(0), p.pools[q].cap as i128 * hi.max(0)),
+            }
+        }
         K::Old(x) => b(x),
         K::Bin(op, x, y) => {
             let (x, y) = (b(x), b(y));

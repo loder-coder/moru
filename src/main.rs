@@ -7,6 +7,7 @@ mod diag;
 mod help;
 mod ir;
 mod kernel;
+mod picture;
 mod play;
 mod project;
 mod render;
@@ -41,7 +42,7 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
   moru sim [폴더]              창 없이 실행하고 상태를 JSON으로 출력
   moru shot [폴더] [-o x.png]  창 없이 실행하고 화면을 저장
         --input \"Start*1, Right+A*30, _*10, Click@50:60*1\"
-        --replay <goal>  --tick <n>  --seed <n>
+        --replay <goal>  --tick <n>  --seed <n>  --save \"best=10\"
   moru explain [코드]          진단 코드 설명
 ";
 
@@ -82,8 +83,8 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
             continue;
         };
         let value = match k {
-            "json" | "fast" | "yes" => String::new(),
-            "o" | "input" | "replay" | "tick" | "seed" | "max" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            "json" | "fast" | "all" => String::new(),
+            "o" | "input" | "replay" | "tick" | "seed" | "save" | "max" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -109,7 +110,7 @@ fn open(a: &Args) -> Project {
 
 fn main() {
     if let Some(c) = payload() {
-        if let Err(e) = play::play(&c, "", None) {
+        if let Err(e) = play::play(&c, "", None, play::save_path(&c.title)) {
             die(&e);
         }
         return;
@@ -138,7 +139,7 @@ fn main() {
             let trace = a.get("replay").map(|g| p.trace(g).unwrap_or_else(|| die(&format!("proof/{g}.trace 가 없습니다. 먼저 moru check 를 실행하세요."))));
             // 검수 전에도 시험해 볼 수 있지만, 안전 검사를 켜고 창에 표시한다
             let checked = code::compile(&p.p, true);
-            if let Err(e) = play::play(&checked, " [개발 실행 — 검사 켜짐]", trace) {
+            if let Err(e) = play::play(&checked, " [개발 실행 — 검사 켜짐]", trace, p.dir.join("proof/play.save.json")) {
                 die(&format!("실행이 멈췄습니다: {e}"));
             }
         }
@@ -183,6 +184,10 @@ fn new(a: &Args) {
 }
 
 fn accept(a: &Args) {
+    // AI가 도구로 실행하면 표준 입력이 단말이 아니다. 자물쇠는 아니지만 실수로 승인하는 일은 막는다
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        die("승인은 사람이 터미널 창에서 직접 `moru accept` 를 실행해야 합니다.");
+    }
     let p = open(a);
     match p.lock() {
         Lock::Same => return println!("이미 승인된 명세와 같습니다."),
@@ -201,13 +206,11 @@ fn accept(a: &Args) {
             println!();
         }
     }
-    if !a.has("yes") {
-        println!("이 명세가 원하는 게임이 맞으면 y 를 입력하세요:");
-        let mut s = String::new();
-        let _ = std::io::stdin().read_line(&mut s);
-        if s.trim() != "y" {
-            die("승인하지 않았습니다.");
-        }
+    println!("이 명세가 원하는 게임이 맞으면 y 를 입력하세요:");
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+    if s.trim() != "y" {
+        die("승인하지 않았습니다.");
     }
     p.accept().unwrap_or_else(|e| die(&e));
     println!("승인했습니다 (spec.lock).");
@@ -273,6 +276,11 @@ fn simulate(a: &Args, shot: bool) {
         all.into_iter().for_each(|i| t.push(i, 1));
     }
     let mut m = vm::Vm::new(&c, t.seed, true);
+    if let Some(s) = a.get("save") {
+        let one = |x: &str| x.split_once('=').and_then(|(k, v)| Some((k.trim().to_string(), v.trim().parse().ok()?)));
+        let v: Option<Vec<(String, i64)>> = s.split(',').map(one).collect();
+        m.load(&v.unwrap_or_else(|| die("--save \"이름=수, 이름=수\"")));
+    }
     let mut bad = m.begin().err();
     let mut n = 0;
     for i in t.inputs() {

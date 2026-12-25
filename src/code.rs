@@ -37,6 +37,7 @@ pub enum I {
     RomAt(Reg, u32, Reg),
     /// 원소 주소 레지스터 + 필드 위치
     LoadF(Reg, Reg, u16),
+    OldF(Reg, Reg, u16),
     StoreF(Reg, u16, Reg),
     Jmp(u32),
     Jz(Reg, u32),
@@ -53,6 +54,8 @@ pub enum I {
     Call(u32, Reg),
     Ret,
     Play(u16),
+    /// u16::MAX 이면 끈다
+    Music(u16),
     TextLit(u32),
     TextNum(Reg),
     Draw(Draw, Reg),
@@ -77,6 +80,17 @@ pub struct PoolL {
     pub base: u32,
     pub stride: u32,
     pub cap: u32,
+}
+
+/// 꺼도 남는 값 하나
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SaveL {
+    pub name: String,
+    pub at: u32,
+    pub lo: i64,
+    pub hi: i64,
+    /// enum이면 값의 이름들. 순서가 바뀌어도 저장 파일을 읽을 수 있다
+    pub names: Vec<String>,
 }
 
 /// 함수 하나: 시작 위치와 프레임 크기
@@ -104,6 +118,8 @@ pub struct Code {
     pub calls: Vec<(u32, Loc)>,
     pub sprites: Vec<SpriteD>,
     pub sounds: Vec<SoundD>,
+    pub musics: Vec<MusicD>,
+    pub saves: Vec<SaveL>,
     pub start: usize,
     pub systems: Vec<usize>,
     pub draw: usize,
@@ -155,6 +171,14 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         fps: p.fps,
         sprites: p.sprites.clone(),
         sounds: p.sounds.clone(),
+        musics: p.musics.clone(),
+        saves: (p.states.iter().enumerate())
+            .filter(|s| s.1.saved)
+            .map(|(i, s)| {
+                let names = if let Kind::Enum(e) = s.ty.kind { p.enums[e].variants.clone() } else { vec![] };
+                SaveL { name: s.name.clone(), at: STATE + i as u32, lo: s.ty.lo, hi: s.ty.hi, names }
+            })
+            .collect(),
         init: vec![0; STATE as usize],
         ..Default::default()
     };
@@ -230,12 +254,12 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         let pre = match &r.e.k {
             K::Bin(Op::Implies, a, _) => {
                 let e = match pool {
-                    Some(q) => E { k: K::Any(q, 0, a.clone()), kind: Kind::Bool, loc: r.loc },
+                    Some(q) => exists(q, (**a).clone(), r.loc),
                     None => (**a).clone(),
                 };
                 Some(e)
             }
-            _ => pool.map(|q| E { k: K::Any(q, 0, Box::new(E { k: K::Lit(1), kind: Kind::Bool, loc: r.loc })), kind: Kind::Bool, loc: r.loc }),
+            _ => pool.map(|q| exists(q, E { k: K::Lit(1), kind: Kind::Bool, loc: r.loc }, r.loc)),
         };
         let f = pre.map(|e| g.pure(&r.locals, &e, None));
         g.c.premises.push(f);
@@ -250,6 +274,11 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         g.c.expects.push(v);
     }
     g.c
+}
+
+/// each 규칙의 원소 자리(0번)로 c인 원소가 있는가
+fn exists(q: usize, c: E, loc: Loc) -> E {
+    E { k: K::Agg(Box::new(Agg { how: How::Any, over: Over::Pool(q), slot: 0, body: c, text: String::new() })), kind: Kind::Bool, loc }
 }
 
 impl<'a> Gen<'a> {
@@ -413,7 +442,7 @@ impl<'a> Gen<'a> {
         let top = self.here();
         self.emit(I::Lt(alive, el, end));
         let out = self.emit(I::Jz(alive, 0));
-        self.emit(I::LoadF(alive, el, 0));
+        self.emit(if self.in_old { I::OldF(alive, el, 0) } else { I::LoadF(alive, el, 0) });
         let skip = self.emit(I::Jz(alive, 0));
         let brk = f(self);
         self.patch(skip);
@@ -424,6 +453,29 @@ impl<'a> Gen<'a> {
             self.patch(b);
         }
         self.cost = before + (self.cost - before).saturating_mul(l.cap as u64);
+        self.next = keep;
+    }
+
+    /// 상수 범위의 첨자마다 f
+    fn span(&mut self, lo: i64, hi: i64, slot: usize, f: impl FnOnce(&mut Self) -> Option<usize>) {
+        let keep = self.next;
+        let (end, t, one) = (self.tmp(), self.tmp(), self.tmp());
+        let i = slot as Reg;
+        self.emit(I::Const(i, lo));
+        self.emit(I::Const(end, hi));
+        self.emit(I::Const(one, 1));
+        let before = self.cost;
+        let top = self.here();
+        self.emit(I::Le(t, i, end));
+        let out = self.emit(I::Jz(t, 0));
+        let brk = f(self);
+        self.emit(I::Add(i, i, one));
+        self.emit(I::Jmp(top));
+        self.patch(out);
+        if let Some(b) = brk {
+            self.patch(b);
+        }
+        self.cost = before + (self.cost - before).saturating_mul((hi - lo + 1) as u64);
         self.next = keep;
     }
 
@@ -458,8 +510,10 @@ impl<'a> Gen<'a> {
                     self.emit(I::Mov(to, *i as Reg));
                 }
             }
-            K::Field(s, f) => drop(self.emit(I::LoadF(to, *s as Reg, *f as u16 + 1))),
-            K::Alive(s) => drop(self.emit(I::LoadF(to, *s as Reg, 0))),
+            K::Field(..) | K::Alive(_) => {
+                let (s, f) = if let K::Field(s, f) = e.k { (s as Reg, f as u16 + 1) } else if let K::Alive(s) = e.k { (s as Reg, 0) } else { unreachable!() };
+                self.emit(if self.in_old { I::OldF(to, s, f) } else { I::LoadF(to, s, f) });
+            }
             K::Id(s) => {
                 let l = self.c.pools[self.locals[*s].pool.unwrap()].clone();
                 let k = self.tmp();
@@ -583,13 +637,27 @@ impl<'a> Gen<'a> {
                 self.cost += self.fn_cost[*f];
                 self.emit(I::Mov(to, base));
             }
-            K::Any(q, slot, c) => {
+            K::Agg(a) => {
                 let t = self.tmp();
-                self.emit(I::Const(t, 0));
-                self.each(*q, *slot, |g| {
-                    g.ev(c, t);
-                    Some(g.emit(I::Jnz(t, 0)))
-                });
+                self.emit(I::Const(t, (a.how == How::All) as i64));
+                let one = |g: &mut Self| match a.how {
+                    How::Any | How::All => {
+                        g.ev(&a.body, t);
+                        Some(g.emit(if a.how == How::Any { I::Jnz(t, 0) } else { I::Jz(t, 0) }))
+                    }
+                    How::Count | How::Sum => {
+                        let x = g.val(&a.body);
+                        g.emit(I::Add(t, t, x));
+                        None
+                    }
+                };
+                match a.over {
+                    Over::Pool(q) => self.each(q, a.slot, one),
+                    Over::Range(lo, hi) => {
+                        self.bnd[a.slot] = (lo as i128, hi as i128);
+                        self.span(lo, hi, a.slot, one);
+                    }
+                }
                 self.emit(I::Mov(to, t));
             }
             K::Old(a) => {
@@ -779,6 +847,7 @@ impl<'a> Gen<'a> {
                 self.cost += self.act_cost[*a];
             }
             S::Play(i) => drop(self.emit(I::Play(*i as u16))),
+            S::Music(i) => drop(self.emit(I::Music(i.map_or(u16::MAX, |i| i as u16)))),
             S::Draw(d, es, parts) => {
                 for x in parts {
                     match x {

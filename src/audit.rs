@@ -120,6 +120,7 @@ impl Mutator {
                 self.expr(a);
                 self.expr(b);
             }
+            K::Agg(a) => self.expr(&mut a.body),
             K::Call(_, v) => v.iter_mut().for_each(|a| self.expr(a)),
             _ => {}
         }

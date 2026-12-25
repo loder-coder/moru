@@ -7,7 +7,7 @@ use crate::sim::{self, Rng};
 use crate::vc::{self, Obl};
 
 fn load(src: &str, spec: &str) -> Result<Program, Vec<crate::diag::Diag>> {
-    crate::check::load(&[("src".into(), src.into(), false), ("spec".into(), spec.into(), true)]).1
+    crate::check::load(&[("src".into(), src.into(), false), ("spec".into(), spec.into(), true)], &Default::default()).1
 }
 
 fn program(src: &str, spec: &str) -> Program {
@@ -135,6 +135,126 @@ fn step_and_each_rules() {
     assert_eq!(failures(u, &format!("{i} rule r for I: step a >= old(a)")), ["V11"]);
 }
 
+/// 집계 규칙: 맞는 코드는 증명되고, 한 군데만 틀려도 잡힌다.
+#[test]
+fn sums_over_arrays() {
+    let i = "intent I \"\"";
+    // 보석 줍기: 센 수 = 표시된 칸 수. 상한 9까지 저절로 따라온다
+    let gems = |body: &str| {
+        format!(
+            "state {{ gems: int[0 to 9] = 0  at: int[0 to 8] = 0 }} array got[9]: bool = false
+             system take writes gems, got, at {{ at = (at + 1) % 9  {body} }} tick {{ take }}"
+        )
+    };
+    let rule = format!("{i} rule r for I: always gems == count(i in 0 to 8: got[i])");
+    assert!(failures(&gems("if held(Key.A) and not got[at] { got[at] = true  gems += 1 }"), &rule).is_empty());
+    assert!(failures(&gems("if held(Key.A) { if not got[at] { gems += 1 } got[at] = true }"), &rule).is_empty());
+    assert_eq!(failures(&gems("if held(Key.A) { got[at] = true  gems = min(gems + 1, 9) }"), &rule), ["V10"]);
+    assert!(failures(&gems("if held(Key.B) { fill got = false  gems = 0 }"), &rule).is_empty());
+    assert_eq!(failures(&gems("if held(Key.B) { fill got = false }  gems = gems"), &rule), ["V10"]);
+    // 반복 안에서 주워도 된다
+    let near = "for k in 0 to 8 { if abs(k - at) <= 1 and not got[k] { got[k] = true  gems += 1 } }";
+    assert!(failures(&gems(near), &rule).is_empty());
+    assert_eq!(failures(&gems(&near.replace("and not got[k]", "and gems < 9")), &rule), ["V10"]);
+    // 줄지 않는다
+    let grows = format!("{i} rule r for I: step count(i in 0 to 8: got[i]) >= old(count(i in 0 to 8: got[i]))");
+    assert!(failures(&gems("got[at] = true gems = 1"), &grows).is_empty());
+    assert_eq!(failures(&gems("got[at] = not got[at] gems = 1"), &grows), ["V11"]);
+
+    // 자리 바꾸기는 개수와 합을 지킨다
+    let swap = |b: &str| {
+        format!(
+            "state {{ x: int[0 to 5] = 0  y: int[0 to 5] = 3 }} array b[6]: int[0 to 3] = [0, 1, 1, 2, 3, 3]
+             system s writes b, x, y {{ x = rand(0 to 5)  y = rand(0 to 5)  let t = b[x]  b[x] = b[y]  b[y] = {b} }} tick {{ s }}"
+        )
+        .replace("writes b, x, y", "writes b, random, x, y")
+    };
+    let kept = format!("{i} rule n for I: always count(k in 0 to 5: b[k] == 1) == 2 rule s for I: always sum(k in 0 to 5: b[k]) == 10");
+    assert!(failures(&swap("t"), &kept).is_empty());
+    assert_eq!(failures(&swap("b[x]"), &kept), ["V10", "V10"]);
+
+    // 가방: 무게 한도
+    let bag = |guard: &str| {
+        format!(
+            "array bag[4]: int[0 to 5] = 0 data heavy[6]: int[0 to 40] = [0, 5, 10, 15, 30, 40]
+             fn weight(k: int[0 to 5]) -> int[0 to 40] = heavy[k]
+             system s writes bag {{ for k in 0 to 3 {{ if held(Key.A) and bag[k] == 0 and {guard} {{ bag[k] = 2 }} }} }} tick {{ s }}"
+        )
+    };
+    let light = format!("{i} rule r for I: always sum(k in 0 to 3: weight(bag[k])) <= 25");
+    assert!(failures(&bag("sum(k2 in 0 to 3: weight(bag[k2])) <= 15"), &light).is_empty());
+    assert_eq!(failures(&bag("sum(k2 in 0 to 3: weight(bag[k2])) <= 20"), &light), ["V10"]);
+}
+
+/// 모든 칸에 대한 규칙과, 본문이 전역 상태를 함께 읽는 경우 (지뢰찾기)
+#[test]
+fn all_over_arrays() {
+    let i = "intent I \"\"";
+    let mines = |open: &str, again: &str| {
+        format!(
+            "enum M {{ Play, Over }} state {{ m: M = M.Play  at: int[0 to 15] = 0 }}
+             array mine[16]: bool = false array seen[16]: bool = false
+             system lay writes mine, at, random {{ at = rand(0 to 15)  if not seen[at] {{ mine[at] = true }} }}
+             system open when m == M.Play and pressed(Key.A) writes seen, m {{ {open} }}
+             system again when m == M.Over and pressed(Key.Start) writes seen, mine, m {{ {again} }}
+             tick {{ lay open again }}"
+        )
+    };
+    let rule = format!("{i} rule r for I: always all(k in 0 to 15: seen[k] and mine[k] implies m == M.Over)");
+    let (open, again) = ("seen[at] = true  if mine[at] { m = M.Over }", "fill seen = false  fill mine = false  m = M.Play");
+    assert!(failures(&mines(open, again), &rule).is_empty());
+    assert!(failures(&mines("if mine[at] { m = M.Over } seen[at] = true", again), &rule).is_empty());
+    assert_eq!(failures(&mines("seen[at] = true  if mine[0] { m = M.Over }", again), &rule), ["V10"]);
+    assert_eq!(failures(&mines(open, "fill mine = false  mine[3] = true  m = M.Play  seen[0] = false"), &rule), ["V10"]);
+    assert_eq!(failures(&mines(open, "m = M.Play  seen[0] = false  mine[0] = false"), &rule), ["V10"]);
+}
+
+/// 풀의 원소를 세는 규칙
+#[test]
+fn sums_over_pools() {
+    let i = "intent I \"\"";
+    let game = |body: &str| {
+        format!(
+            "pool e[6] {{ boss: bool  hp: int[0 to 9] }} state {{ alive_boss: bool = false }}
+             system s writes e, alive_boss {{ {body} }} tick {{ s }}"
+        )
+    };
+    let one = format!("{i} rule r for I: always count(z in e: z.boss) <= 1");
+    let guard = "if not any(q in e: q.boss) { spawn e { boss: true, hp: 9 } else { } } else { spawn e { boss: false, hp: 1 } else { } }";
+    let rest = "alive_boss = any(q3 in e: q3.boss)";
+    assert!(failures(&game(&format!("{guard} {rest}")), &one).is_empty());
+    assert_eq!(failures(&game(&format!("spawn e {{ boss: count(e) == 3, hp: 1 }} else {{ }} {rest}")), &one), ["V10"]);
+    // 상태가 개수를 정확히 따라간다
+    let flag = format!("{i} rule r for I: always alive_boss == any(z in e: z.boss)");
+    let whole = |kill: &str| game(&format!("{guard} for w in e {{ if w.hp == 0 {{ {kill} }} else {{ w.hp -= 1 }} }} {rest}"));
+    assert!(failures(&whole("kill w"), &flag).is_empty());
+    assert!(failures(&whole("kill w"), &one).is_empty());
+    assert_eq!(failures(&whole("w.boss = true"), &one), ["V10"]);
+    assert_eq!(failures(&game(&format!("{rest} {guard}")), &flag), ["V10"]);
+    // 같은 원소를 두 이름으로 바꿔도 한 번만 센다
+    let twin = "for a in e { for b in e { if a.boss and not b.boss { a.boss = false  b.boss = true } } }";
+    assert!(failures(&game(&format!("{twin} {guard} {rest}")), &one).is_empty());
+    assert_eq!(failures(&game(&format!("{} {guard} {rest}", twin.replace("a.boss = false", "a.hp = 0"))), &one), ["V10"]);
+    // 모두 / 합
+    let all = format!("{i} rule r for I: always all(z in e: z.boss implies z.hp > 0) rule s for I: always sum(z in e: z.hp) <= 9 * count(e)");
+    assert!(failures(&game(&format!("{guard} for w in e {{ if w.hp > 1 {{ w.hp -= 1 }} else {{ kill w }} }} {rest}")), &all).is_empty());
+    assert_eq!(failures(&whole("kill w"), &all), ["V10"]);
+}
+
+#[test]
+fn sums_refused_in_rules() {
+    let src = "game \"t\" { screen 64 64 } array b[9]: int[0 to 9] = 0 state { a: int[0 to 9] = 0 } system s writes b { b[a] = a } tick { s } draw { }";
+    let codes = |rule: &str| load(src, &format!("intent I \"\" rule r for I: {rule}")).err().unwrap_or_default().iter().map(|d| d.code).collect::<Vec<_>>();
+    assert!(codes("always all(i in 0 to 8: b[i] <= 9)").is_empty());
+    assert_eq!(codes("always all(i in 0 to 7: b[i] <= b[i + 1])"), ["E030"]);
+    assert_eq!(codes("always all(i in 0 to 2: any(j in 0 to 2: b[j] == i))"), ["E030"]);
+    assert_eq!(codes("step count(i in 0 to 8: b[i] == old(b[i])) >= 0"), ["E030", "E027"][..1]);
+    assert_eq!(codes("always count(i in b: b[i] == 0) > 0"), ["E016"]);
+    // 입력은 틱이 시작할 때 바뀌므로, 규칙이 읽으면 "규칙은 늘 성립한다"는 가정이 거짓이 된다
+    assert_eq!(codes("always a == 0 or mouse_x >= 0"), ["E019"]);
+    assert_eq!(codes("always a == 0 or held(Key.A)"), ["E019"]);
+}
+
 #[test]
 fn indices_division_and_contracts() {
     let s = |i: &str| format!("array t[5]: int[0 to 9] = 0 state {{ k: int[0 to 9] = 0 }} system s writes t {{ {i} }} tick {{ s }}");
@@ -158,10 +278,109 @@ fn assume_is_used_but_reported() {
     assert_eq!(f[0].v.code, "A01"); // 실행에서 거짓이면 들킨다
 }
 
+/// 저장된 값은 켤 때 범위 안의 무엇이든 될 수 있다. 초깃값만 보고 증명하면 안 된다.
+#[test]
+fn saved_values_are_unknown_at_start() {
+    let s = |start: &str| {
+        format!(
+            "save {{ best: int[0 to 100] = 0 }} state {{ score: int[0 to 100] = 0 }} {start}
+             system up when pressed(Key.A) writes score, best {{ score = min(score + 1, 100)  best = max(best, score) }}
+             tick {{ up }}"
+        )
+    };
+    let spec = |r: &str| format!("intent I \"i\"\nrule r for I: {r}\n");
+    assert!(failures(&s(""), &spec("always best >= score")).is_empty());
+    assert!(failures(&s(""), &spec("step best >= old(best)")).is_empty());
+    assert_eq!(failures(&s(""), &spec("always best == score")), ["V10"]);
+    assert_eq!(failures(&s(""), &spec("always best <= 50 or score > 50")), ["V10"]);
+    assert!(failures(&s("start { if best > 50 { best = 50 } }"), &spec("always best <= 50 or score > 50")).is_empty());
+
+    // 실행도 같은 것을 본다: 무작위 저장값으로 켜 보면 재현된다
+    let p = program(&s(""), &spec("always best <= 50 or score > 50"));
+    let (found, _) = sim::fuzz(&p, &compile(&p, true), 24, 20, &mut [false]);
+    assert!(found.iter().any(|f| f.json()["save"].as_str().is_some_and(|s| s.starts_with("best="))));
+
+    // 껐다 켜면 save 만 남는다
+    let keep = "scenario back for I { press Key.A  press Key.A  restart  expect best == 2 and score == 0  press Key.A  expect best == 2 and score == 1 }";
+    let p = program(&s(""), &format!("intent I \"i\"\n{keep}"));
+    assert!(sim::scenario(&p, &compile(&p, true), 0, &mut []).error.is_none());
+    let p = program(&s(""), &format!("intent I \"i\"\n{}", keep.replace("score == 0", "score == 2")));
+    assert_eq!(sim::scenario(&p, &compile(&p, true), 0, &mut []).error.map(|e| e.code), Some("S01"));
+}
+
+#[test]
+fn music_starts_changes_and_stops() {
+    let s = "music calm { tempo: 90, volume: 20, square: \"C4 - E4 . | G4 - - -\", drum: \"k . s h\" }
+      music fast { triangle: \"Bb3 C#4\" }
+      start { play calm }
+      system pick { if pressed(Key.A) { play fast } if pressed(Key.B) { stop music } } tick { pick }";
+    // 소리처럼 음악도 규칙이 볼 수 없는 장식이므로 writes 에 적지 않는다
+    let p = program(s, "");
+    assert!(vc::verify_all(&p).iter().all(|o| o.ok()));
+    assert_eq!((p.musics[0].tempo, p.musics[0].voices.len(), p.musics[0].voices[0].1.len()), (90, 2, 8));
+    use crate::ir::Beat::*;
+    assert_eq!(p.musics[0].voices[0].1[..4], [Note(60), Hold, Note(64), Rest]);
+    assert_eq!(p.musics[1].voices[0].1, [Note(58), Note(61)]);
+    let c = compile(&p, false);
+    let mut vm = crate::vm::Vm::new(&c, 1, false);
+    vm.begin().unwrap();
+    let mut go = |keys| {
+        vm.tick(crate::vm::Input { keys, ..Default::default() }).unwrap();
+        vm.music
+    };
+    assert_eq!([go(0), go(1 << 4), go(0), go(1 << 5), go(0)], [Some(0), Some(1), Some(1), None, None]);
+
+    for bad in ["H4", "C9", "C", "C#", "4", "ㄱ4", "c4", "k"] {
+        assert_eq!(errors(&format!("music m {{ square: \"C4 {bad}\" }} tick {{ }}")), ["E013"], "{bad}");
+    }
+    for bad in ["drum: \"C4\"", "square: \"\"", "tempo: 5, square: \"C4\"", "tempo: 90"] {
+        assert_eq!(errors(&format!("music m {{ {bad} }} tick {{ }}")), ["E013"], "{bad}");
+    }
+    assert_eq!(errors("music m { flute: \"C4\" square: \"C4\" } tick { }"), ["E010"]);
+}
+
+#[test]
+fn pictures_become_sprites() {
+    // 4x2: 빨강 초록 파랑 흰색 / 투명 옅은것 검정 회색
+    let px: [[u8; 4]; 8] =
+        [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4], [0; 4], [9, 9, 9, 100], [0, 0, 0, 255], [128, 128, 128, 200]];
+    let mut file = vec![];
+    let mut e = png::Encoder::new(&mut file, 4, 2);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header().unwrap().write_image_data(px.as_flattened()).unwrap();
+    // 색상표 PNG도 읽는다
+    let mut small = vec![];
+    let mut e = png::Encoder::new(&mut small, 2, 1);
+    e.set_color(png::ColorType::Indexed);
+    e.set_palette(vec![1, 2, 3, 4, 5, 6]);
+    e.write_header().unwrap().write_image_data(&[1, 0]).unwrap();
+
+    let art = crate::check::Art::from([
+        ("a.png".to_string(), crate::picture::decode(&file)),
+        ("b.png".to_string(), crate::picture::decode(&small)),
+        ("bad.png".to_string(), crate::picture::decode(b"hello")),
+    ]);
+    let load = |decl: &str| {
+        let s = format!("game \"t\" {{ screen 64 64 }} {decl} state {{ w: int[0 to 9] = 0 }} system s writes w {{ w = width(a) }} tick {{ s }} draw {{ image(a, 0, 0) }}");
+        crate::check::load(&[("s".into(), s, false)], &art).1
+    };
+    let none = u32::MAX;
+    let a = &load("sprite a = \"a.png\"").unwrap().sprites[0];
+    assert_eq!((a.w, a.h, &a.px[..]), (4, 2, &[0xff0000, 0xff00, 0xff, 0xffffff, none, none, 0, 0x808080][..]));
+    let a = &load("sprite a = \"a.png\" cut (1, 0, 2, 2)").unwrap().sprites[0];
+    assert_eq!((a.w, a.h, &a.px[..]), (2, 2, &[0xff00, 0xff, none, 0][..]));
+    assert_eq!(load("sprite a = \"b.png\"").unwrap().sprites[0].px, [0x040506, 0x010203]);
+    let fail = |decl: &str| load(decl).err().unwrap().iter().map(|d| (d.code, d.hint.clone())).collect::<Vec<_>>();
+    assert_eq!(fail("sprite a = \"a.png\" cut (3, 0, 2, 2)")[0].0, "E013");
+    assert_eq!(fail("sprite a = \"bad.png\"")[0].0, "E031");
+    assert!(fail("sprite a = \"c.png\"")[0].1.contains("a.png, b.png"));
+}
+
 #[test]
 fn front_end_refuses_misleading_code() {
     let st = "state { a: int[0 to 9] = 0 }";
     assert_eq!(errors(&format!("{st} system s writes a, b {{ a = 1 }} tick {{ s }}")), ["E020"]);
+    assert_eq!(errors(&format!("{st} system s {{ a = 1 }} tick {{ s }}")), ["E020"]);
     assert_eq!(errors(&format!("{st} system s writes a {{ let a = 1 }} tick {{ s }}")), ["E020", "E011"]);
     assert_eq!(errors(&format!("{st} system s writes a {{ a = 1 }} tick {{ }}")), ["E026"]);
     assert_eq!(errors("enum M { A, B } state { m: M = M.A } system s writes m { match m { M.A => { m = M.B } } } tick { s }"), ["E021"]);
@@ -204,6 +423,9 @@ impl Gen {
                 5 => format!("count({})", self.pick(&["p", "q"])),
                 _ => self.pick(&["a", "b", "c"]).into(),
             };
+        }
+        if self.r.below(8) == 0 {
+            return self.gather(false);
         }
         let x = self.int(d - 1);
         let y = self.int(d - 1);
@@ -249,6 +471,9 @@ impl Gen {
                 }
             };
         }
+        if self.r.below(8) == 0 {
+            return self.gather(true);
+        }
         match self.r.below(5) {
             0 => format!("({} and {})", self.bool(d - 1), self.bool(d - 1)),
             1 => format!("({} or {})", self.bool(d - 1), self.bool(d - 1)),
@@ -257,6 +482,53 @@ impl Gen {
                 let (x, o, y) = (self.int(d - 1), self.pick(&["<", "<=", ">", ">=", "==", "!="]), self.int(d - 1));
                 format!("({x} {o} {y})")
             }
+        }
+    }
+    /// 집계 식. truth면 any/all, 아니면 count/sum
+    fn gather(&mut self, truth: bool) -> String {
+        self.n += 1;
+        let k = format!("k{}", self.n);
+        let op = self.pick(&["<", "<=", ">", ">=", "==", "!="]);
+        let v = match self.r.below(4) {
+            0 => self.pick(&["a", "b", "c"]).to_string(),
+            1 => format!("count({})", self.pick(&["p", "q"])),
+            _ => self.lit(),
+        };
+        let (over, cond, val) = if self.r.below(2) == 0 {
+            let over = self.pick(&["0 to 4", "0 to 4", "1 to 3", "2 to 4", "3 to 3"]).to_string();
+            let cond = match self.r.below(8) {
+                0 => format!("brr[{k}]"),
+                1 => format!("brr[{k}] and arr[{k}] {op} {v}"),
+                2 => format!("not brr[{k}] or m == M.{}", self.pick(&["A", "B", "C"])),
+                3 => format!("arr[{k}] {op} {k}"),
+                4 => format!("big(arr[{k}])"),
+                5 => format!("full({k})"),
+                _ => format!("arr[{k}] {op} {v}"),
+            };
+            let val = match self.r.below(5) {
+                0 => format!("arr[{k}] * {k}"),
+                1 => format!("(if brr[{k}] then arr[{k}] else {v})"),
+                2 => format!("tbl[min(arr[{k}], 3)]"),
+                _ => format!("arr[{k}]"),
+            };
+            (over, cond, val)
+        } else {
+            let over = self.pick(&["p", "q"]).to_string();
+            let cond = match self.r.below(6) {
+                0 => format!("{k}.g"),
+                1 => format!("{k}.g and {k}.x {op} {v}"),
+                2 => format!("{k}.x {op} {k}.y"),
+                3 => format!("{k}.id {op} {v}"),
+                _ => format!("{k}.x {op} {v}"),
+            };
+            let val = self.pick(&["x", "y", "x", "id"]);
+            (over, cond, format!("{k}.{val}"))
+        };
+        match (truth, self.r.below(3)) {
+            (true, 0) => format!("any({k} in {over}: {cond})"),
+            (true, _) => format!("all({k} in {over}: {cond})"),
+            (_, 0) => format!("sum({k} in {over}: {val})"),
+            _ => format!("count({k} in {over}: {cond})"),
         }
     }
     /// 대체로 범위 안에 들도록 만든 값
@@ -305,7 +577,12 @@ impl Gen {
                 self.vars.push(format!("v{n}"));
                 format!("let v{n} = {e}")
             }
-            6 => format!("arr[{}] = {}", self.fitted(0, 4), self.fitted(0, 4)),
+            6 => match self.r.below(6) {
+                0 => format!("fill arr = {}", self.fitted(0, 4)),
+                1 => format!("fill brr = {}", self.bool(1)),
+                2 | 3 => format!("brr[{}] = {}", self.fitted(0, 4), self.bool(1)),
+                _ => format!("arr[{}] = {}", self.fitted(0, 4), self.fitted(0, 4)),
+            },
             7 => {
                 let g = self.bool(1);
                 format!("assert {g} or {}", self.bool(1))
@@ -359,20 +636,29 @@ impl Gen {
         let op = self.pick(&["==", "<=", ">="]);
         format!("let v{n} = {x}\n{}\nassert v{n} {op} {x}", self.block(d - 1))
     }
+    fn header() -> String {
+        "game \"t\" { screen 64 64 }
+         enum M { A, B, C }
+         state { a: int[0 to 6] = 2  c: int[1 to 4] = 1  f: bool = false }
+         save { b: int[-3 to 5] = 0  m: M = M.A }
+         pool p[3] { x: int[0 to 7] y: int[-4 to 4] g: bool }
+         pool q[2] { x: int[0 to 7] y: int[-4 to 4] g: bool }
+         array arr[5]: int[0 to 4] = [1, 0, 1, 3, 1]
+         array brr[5]: bool = false
+         data tbl[4]: int[0 to 9] = [3, 1, 4, 1]
+         map grid { \"##..o\" \"#...#\" \"o####\" }
+         action bump(k: int[0 to 3]) { a = min(a + k, 6)  if a == 6 { arr[k] = 0 } }
+         action sweep() { for w in p { if w.g { kill w } else { w.y = 0 } } b = -1 }
+         fn big(z: int[0 to 4]) -> bool = z >= a
+         fn full(z: int[0 to 4]) -> bool = arr[z] > 1 or brr[z]
+         fn twice(z: int[0 to 9]) -> int[0 to 18] ensures result >= z = z + z\n"
+            .into()
+    }
     fn source(&mut self) -> (String, String) {
-        let mut s = String::from(
-            "game \"t\" { screen 64 64 }
-             enum M { A, B, C }
-             state { a: int[0 to 6] = 2  b: int[-3 to 5] = 0  c: int[1 to 4] = 1  f: bool = false  m: M = M.A }
-             pool p[3] { x: int[0 to 7] y: int[-4 to 4] g: bool }
-             pool q[2] { x: int[0 to 7] y: int[-4 to 4] g: bool }
-             array arr[5]: int[0 to 4] = 1
-             data tbl[4]: int[0 to 9] = [3, 1, 4, 1]
-             map grid { \"##..o\" \"#...#\" \"o####\" }
-             action bump(k: int[0 to 3]) { a = min(a + k, 6)  if a == 6 { arr[k] = 0 } }
-             action sweep() { for w in p { if w.g { kill w } else { w.y = 0 } } b = -1 }
-             fn twice(z: int[0 to 9]) -> int[0 to 18] ensures result >= z = z + z\n",
-        );
+        if self.r.below(3) != 0 {
+            return self.focused();
+        }
+        let mut s = Gen::header();
         self.impure = true;
         let mut names = vec![];
         for i in 0..2 + self.r.below(2) {
@@ -385,18 +671,132 @@ impl Gen {
         s += &format!("tick {{ {} }}\ndraw {{ }}\n", names.join(" "));
         let mut spec = String::from("intent I \"i\"\n");
         for i in 0..3 {
-            let (v, k) = (self.pick(&["a", "b", "c", "count(p)", "count(q)"]), self.lit());
-            let o = self.pick(&["<=", ">=", "!="]);
-            spec += &match self.r.below(5) {
-                0 => format!("rule r{i} for I: always {v} {o} {k}\n"),
-                1 => format!("rule r{i} for I: always {} implies {v} {o} {k}\n", self.bool(1)),
-                2 => format!("rule r{i} for I: step {v} {} old({v})\n", self.pick(&["<=", ">=", "=="])),
-                3 => format!("rule r{i} for I: each z in {}: z.x {o} {k}\n", self.pick(&["p", "q"])),
-                _ => {
-                    let g = self.pick(&["a", "b", "c", "count(p)", "count(q)"]);
-                    format!("rule r{i} for I: each z in {}: z.y {} {g} or z.g\n", self.pick(&["p", "q"]), self.pick(&["<=", ">=", "!="]))
-                }
-            };
+            spec += &self.rule(i);
+        }
+        (s, spec)
+    }
+    fn rule(&mut self, i: usize) -> String {
+        let (v, k) = (self.pick(&["a", "b", "c", "count(p)", "count(q)"]), self.lit());
+        let o = self.pick(&["<=", ">=", "!="]);
+        match self.r.below(9) {
+            0 => format!("rule r{i} for I: always {v} {o} {k}\n"),
+            1 => format!("rule r{i} for I: always {} implies {v} {o} {k}\n", self.bool(1)),
+            2 => format!("rule r{i} for I: step {v} {} old({v})\n", self.pick(&["<=", ">=", "=="])),
+            3 => format!("rule r{i} for I: each z in {}: z.x {o} {k}\n", self.pick(&["p", "q"])),
+            4 => {
+                let g = self.pick(&["a", "b", "c", "count(p)", "count(q)"]);
+                format!("rule r{i} for I: each z in {}: z.y {} {g} or z.g\n", self.pick(&["p", "q"]), self.pick(&["<=", ">=", "!="]))
+            }
+            5 => {
+                let g = self.gather(false);
+                format!("rule r{i} for I: step {g} {} old({g})\n", self.pick(&["<=", ">=", "=="]))
+            }
+            6 => format!("rule r{i} for I: each z in {}: z.x {o} {}\n", self.pick(&["p", "q"]), self.gather(false)),
+            7 => format!("rule r{i} for I: always {}\n", self.gather(true)),
+            _ => format!("rule r{i} for I: always {} {o} {k}\n", self.gather(false)),
+        }
+    }
+
+    /// 무언가를 바꾸는 문장 하나
+    fn change(&mut self, inside: bool) -> String {
+        let n = self.r.below(if self.elems.is_empty() { 7 } else { 14 });
+        let e = if self.elems.is_empty() { String::new() } else { self.elems[self.r.below(self.elems.len() as u64) as usize].0.clone() };
+        let s = match n {
+            0 => format!("a = {}", self.fitted(0, 6)),
+            1 => format!("m = M.{}", self.pick(&["A", "B", "C"])),
+            2 => format!("do bump({})", self.fitted(0, 3)),
+            3 => format!("arr[{}] = {}", self.fitted(0, 4), self.fitted(0, 4)),
+            4 => format!("brr[{}] = {}", self.fitted(0, 4), self.bool(1)),
+            5 if self.r.below(2) == 0 => format!("fill arr = {}", self.fitted(0, 4)),
+            5 => format!("fill brr = {}", self.bool(1)),
+            6 if inside => "do sweep()".into(),
+            6 => format!("clear {}", self.pick(&["p", "q"])),
+            7 | 8 => format!("if {e}.alive {{ kill {e} }}"),
+            9 => format!("{e}.g = {}", self.bool(1)),
+            10 => format!("{e}.y = {}", self.fitted(-4, 4)),
+            _ => format!("{e}.x = {}", self.fitted(0, 7)),
+        };
+        if self.r.below(3) == 0 { format!("if {} {{ {s} }}", self.bool(1)) } else { s }
+    }
+    /// 바뀌는지 지켜볼 값
+    fn watched(&mut self) -> String {
+        if !self.elems.is_empty() && self.r.below(2) == 0 {
+            let e = self.elems[self.r.below(self.elems.len() as u64) as usize].0.clone();
+            return format!("{e}.{}", self.pick(&["x", "x", "y"]));
+        }
+        match self.r.below(6) {
+            0 => "a".into(),
+            1 => format!("arr[{}]", self.r.below(5)),
+            2 => format!("count({})", self.pick(&["p", "q"])),
+            _ => self.gather(false),
+        }
+    }
+    /// 값을 보고, 한 가지를 (반복해서) 바꾸고, 그대로인지 묻는 짧은 프로그램.
+    /// 긴 프로그램은 엉뚱한 위반에서 먼저 멈추므로, 반복·별칭·each 규칙의 결함은 여기서 드러난다.
+    fn focused(&mut self) -> (String, String) {
+        self.impure = true;
+        // 규칙을 지키는 원소만 생기게 해서, 깨진다면 시험할 system이 깬 것이 되게 한다
+        let keep = [
+            "{x} <= a", "{x} <= a + 1", "{y} <= c or {g}", "{x} >= count(q)", "{x} + b <= 7", "{g} implies {x} >= b",
+            "{x} <= count(k0 in 0 to 4: arr[k0] > 0) + 2", "{x} <= 5", "{g} or m != M.B", "{y} <= count(k0 in p: k0.g) + 1",
+        ];
+        let rule = self.pick(&keep);
+        let with = |x: &str, y: &str, g: &str| rule.replace("{x}", x).replace("{y}", y).replace("{g}", g);
+        let mut s = Gen::header();
+        s += &format!(
+            "system feed writes p, q, random {{ let nx = rand(0 to 7)  let ny = rand(-4 to 4)  let ng = rand(0 to 1) == 1
+               if {} {{ spawn p {{ x: nx, y: ny, g: ng }} else {{ }} }}
+               if ny > 2 {{ spawn q {{ x: nx, y: ny, g: ng }} else {{ }} }} }}\n",
+            with("nx", "ny", "ng")
+        );
+        self.n += 1;
+        let n = self.n;
+        let mut b = String::new();
+        let outer = self.r.below(4);
+        if outer < 3 {
+            let p = if self.r.below(4) == 0 { "q" } else { "p" };
+            self.elems.push((format!("o{n}"), p));
+            b += &format!("for o{n} in {p} {{ ");
+        }
+        let v = self.watched();
+        b += &format!("let v{n} = {v}\n");
+        let inner = self.r.below(4);
+        if inner < 3 {
+            let p = if self.r.below(4) == 0 { "q" } else { "p" };
+            if inner == 0 {
+                b += &format!("for j{n} in 0 to {} {{ ", self.r.below(3));
+                self.vars.push(format!("j{n}"));
+            } else {
+                b += &format!("for i{n} in {p} {{ ");
+                self.elems.push((format!("i{n}"), p));
+            }
+        }
+        for _ in 0..1 + self.r.below(2) {
+            b += &self.change(outer < 3 || inner < 3);
+            b += "\n";
+        }
+        if inner < 3 {
+            b += "}\n";
+            if inner == 0 { drop(self.vars.pop()) } else { drop(self.elems.pop()) }
+        }
+        b += &match self.r.below(5) {
+            0 if outer < 3 => format!("if o{n}.alive {{ kill o{n} }}\n"),
+            1 if outer < 3 => format!("kill o{n}\n"),
+            2 => format!("a = {}\n", self.fitted(0, 6)),
+            _ => format!("assert v{n} {} {v}\n", self.pick(&["==", "==", "<=", ">="])),
+        };
+        if outer < 3 {
+            b += "}";
+            self.elems.pop();
+        }
+        s += &format!("system s0 writes a {{\n{b}\n}}\ntick {{ feed s0 }}\ndraw {{ }}\n");
+        let mut spec = String::from("intent I \"i\"\n");
+        self.impure = false;
+        if self.r.below(2) == 0 {
+            spec += &format!("rule r0 for I: each z in p: {}\n", with("z.x", "z.y", "z.g"));
+        }
+        if self.r.below(2) == 0 {
+            spec += &self.rule(1);
         }
         (s, spec)
     }
@@ -410,16 +810,11 @@ fn repair(src: &str, spec: &str) -> Option<Program> {
             Ok(p) => return Some(p),
             Err(ds) => {
                 for d in ds {
-                    if d.code != "E020" || !d.hint.starts_with("writes") {
-                        // 아무것도 바꾸지 않는 system 등은 건너뛴다
-                        if d.code == "E020" {
-                            return None;
-                        }
-                        panic!("{} {} {}\n{}", d.code, d.at, d.message, lines.join("\n"));
-                    }
+                    assert!(d.code == "E020", "{} {} {}\n{}", d.code, d.at, d.message, lines.join("\n"));
                     let l = &mut lines[d.loc.line as usize - 1];
-                    let at = l.find(" writes").unwrap();
-                    *l = format!("{} {} {{", &l[..at], d.hint);
+                    let at = l.find(" writes").unwrap_or(l.len() - 2);
+                    let none = d.hint.starts_with('`'); // 아무것도 바꾸지 않는 system
+                    *l = format!("{} {} {{", &l[..at], if none { "" } else { &d.hint });
                 }
             }
         }
@@ -440,37 +835,51 @@ fn contradiction(obls: &[Obl], v: &crate::vm::Violation) -> bool {
 
 #[test]
 fn verifier_never_contradicts_the_vm() {
-    let n: u64 = std::env::var("MORU_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let n: u64 = std::env::var("MORU_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
     let first: u64 = std::env::var("MORU_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let (mut programs, mut proved, mut open, mut broken, mut unknown, mut clean, mut clean_proved) = (0, 0, 0, 0, 0, 0, 0);
-    for seed in first..first + n {
+    // 프로그램, 증명, 미증명, 한도 초과, 실행 위반, 위반 없는 프로그램, 그중 전부 증명
+    let total = std::sync::Mutex::new([0usize; 7]);
+    let next = std::sync::atomic::AtomicU64::new(first);
+    let one = |seed: u64| {
         let mut g = Gen { r: Rng(seed), vars: vec![], elems: vec![], n: 0, loops: 0, impure: true };
         let (src, spec) = g.source();
-        let Some(p) = repair(&src, &spec) else { continue };
-        programs += 1;
+        let Some(p) = repair(&src, &spec) else { return };
         let obls = vc::verify_all(&p);
-        proved += obls.iter().filter(|o| o.ok()).count();
-        open += obls.iter().filter(|o| !o.ok()).count();
-        unknown += obls.iter().filter(|o| matches!(o.status, vc::Status::Unknown(_))).count();
+        let mut t = [1, 0, 0, 0, 0, 0, 0];
         for o in &obls {
+            t[if o.ok() { 1 } else { 2 }] += 1;
             if let vc::Status::Unknown(w) = &o.status {
+                t[3] += 1;
                 assert!(!w.contains("커널"), "seed {seed}: {w}");
             }
         }
         let c = compile(&p, true);
         let mut seen = vec![false; p.rules.len()];
         let (found, _) = sim::fuzz(&p, &c, 24, 200, &mut seen);
+        t[4] = found.len();
         for f in &found {
-            broken += 1;
             let left: Vec<_> = obls.iter().filter(|o| !o.ok()).map(|o| (o.code, o.loc.line, &o.unit, &o.rule)).collect();
             assert!(!contradiction(&obls, &f.v), "seed {seed}: 증명된 것이 깨짐: {:?}\n{}\n{src}\n{spec}\n미증명: {left:?}", f.v, f.json());
         }
         if found.is_empty() {
-            clean += 1;
-            clean_proved += obls.iter().all(|o| o.ok()) as usize;
+            t[5] = 1;
+            t[6] = obls.iter().all(|o| o.ok()) as usize;
         }
-    }
-    println!("프로그램 {programs}, 증명 {proved}, 미증명 {open} (한도 초과 {unknown}), 실행 위반 {broken}, 위반 없는 프로그램 {clean} 중 전부 증명 {clean_proved}");
+        total.lock().unwrap().iter_mut().zip(t).for_each(|(a, b)| *a += b);
+    };
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= first + n {
+                    return;
+                }
+                one(seed);
+            });
+        }
+    });
+    let [programs, proved, open, unknown, broken, clean, all] = total.into_inner().unwrap();
+    println!("프로그램 {programs}, 증명 {proved}, 미증명 {open} (한도 초과 {unknown}), 실행 위반 {broken}, 위반 없는 프로그램 {clean} 중 전부 증명 {all}");
     assert!(broken > n as usize / 4 || n < 50, "시험이 충분히 매섭지 않음");
 }
 

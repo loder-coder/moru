@@ -28,6 +28,8 @@ pub struct Vm<'c> {
     old: Vec<i64>,
     regs: Vec<i64>,
     pub sounds: Vec<u16>,
+    /// 지금 흐르는 배경 음악
+    pub music: Option<u16>,
     text: String,
     checked: bool,
     /// 규칙의 전제가 참이었던 적이 있는가
@@ -41,7 +43,21 @@ impl<'c> Vm<'c> {
     pub fn new(c: &'c Code, seed: i64, checked: bool) -> Vm<'c> {
         let mut mem = c.init.clone();
         mem[RNG] = seed;
-        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], text: String::new(), checked, seen: vec![false; c.rules.len()] }
+        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], music: None, text: String::new(), checked, seen: vec![false; c.rules.len()] }
+    }
+
+    /// 꺼도 남는 값들
+    pub fn saved(&self) -> Vec<(String, i64)> {
+        self.c.saves.iter().map(|s| (s.name.clone(), self.mem[s.at as usize])).collect()
+    }
+    /// begin 전에 부른다. 모르는 이름과 범위 밖의 값은 버린다 (초깃값이 된다).
+    pub fn load(&mut self, v: &[(String, i64)]) {
+        for s in &self.c.saves {
+            if let Some((_, n)) = v.iter().find(|x| x.0 == s.name && (s.lo..=s.hi).contains(&x.1)) {
+                self.mem[s.at as usize] = *n;
+            }
+        }
+        self.old.clone_from(&self.mem);
     }
 
     pub fn begin(&mut self) -> Res<()> {
@@ -167,6 +183,7 @@ impl<'c> Vm<'c> {
                 }
                 I::RomAt(d, b, i) => r!(d) = c.rom[b as usize + r!(i) as usize],
                 I::LoadF(d, e, o) => r!(d) = self.mem[r!(e) as usize + o as usize],
+                I::OldF(d, e, o) => r!(d) = self.old[r!(e) as usize + o as usize],
                 I::StoreF(e, o, s) => {
                     let at = r!(e) as usize + o as usize;
                     self.mem[at] = r!(s);
@@ -229,6 +246,7 @@ impl<'c> Vm<'c> {
                     None => return Ok(self.regs[0]),
                 },
                 I::Play(s) => self.sounds.push(s),
+                I::Music(s) => self.music = (s != u16::MAX).then_some(s),
                 I::TextLit(s) => self.text.push_str(&c.strings[s as usize]),
                 I::TextNum(a) => {
                     use std::fmt::Write;

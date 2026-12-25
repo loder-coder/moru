@@ -15,6 +15,7 @@ enum Sym {
     Map(usize),
     Sprite(usize),
     Sound(usize),
+    Music(usize),
     Fn(usize),
     Action(usize),
     System,
@@ -106,7 +107,12 @@ impl Cx {
     }
 }
 
-struct Ck {
+/// art/ 에서 읽은 그림 하나: 폭, 높이, 점들(투명은 u32::MAX). 읽지 못했으면 까닭.
+pub type Picture = Result<(i64, i64, Vec<u32>), String>;
+pub type Art = std::collections::BTreeMap<String, Picture>;
+
+struct Ck<'a> {
+    art: &'a Art,
     p: Program,
     syms: HashMap<String, Sym>,
     errs: Vec<Diag>,
@@ -118,7 +124,37 @@ fn lit(n: i64, kind: Kind, loc: Loc) -> E {
     E { k: K::Lit(n), kind, loc }
 }
 
-impl Ck {
+/// 악보 한 줄을 읽는다. 음: C4 C#4 Db4, 이음 -, 쉼 ., 마디 구분 | 는 무시한다.
+fn score(line: &str, drum: bool) -> Result<Vec<Beat>, String> {
+    let mut v = vec![];
+    for w in line.split_whitespace().filter(|w| *w != "|") {
+        v.push(match w {
+            "." => Beat::Rest,
+            "-" => Beat::Hold,
+            "k" | "s" | "h" if drum => Beat::Hit(w.chars().next().unwrap()),
+            _ if drum => return Err(w.into()),
+            _ => {
+                let mut c = w.chars();
+                let step = "C D EF G A B".find(c.next().unwrap()).ok_or(w)? as i64;
+                let rest = c.as_str();
+                let (shift, octave) = match rest.chars().next() {
+                    Some('#') => (1, &rest[1..]),
+                    Some('b') => (-1, &rest[1..]),
+                    _ => (0, rest),
+                };
+                let octave: i64 = octave.parse().map_err(|_| w)?;
+                let n = (octave + 1) * 12 + step + shift;
+                if !(1..=8).contains(&octave) {
+                    return Err(w.into());
+                }
+                Beat::Note(n as u8)
+            }
+        });
+    }
+    Ok(v)
+}
+
+impl Ck<'_> {
     fn err(&mut self, code: &'static str, loc: Loc, m: impl Into<String>) -> &mut Diag {
         self.errs.push(Diag::new(code, loc, m));
         self.errs.last_mut().unwrap()
@@ -155,6 +191,10 @@ impl Ck {
                     _ => return None,
                 },
                 X::Neg(a) => -go(c, a)?,
+                X::Call(n, args) => match &args[..] {
+                    [Ex { k: X::Name(a), .. }] => c.size(n, a)?,
+                    _ => return None,
+                },
                 X::Bin(op, a, b) => {
                     let (a, b) = (go(c, a)?, go(c, b)?);
                     match *op {
@@ -173,10 +213,22 @@ impl Ck {
             Some(n) if n.abs() <= 1 << 40 => n,
             _ => {
                 self.err("E012", e.loc, "여기에는 상수식이 필요함").hint =
-                    "정수, 앞에서 선언한 const, + - * / % 만 쓸 수 있다".into();
+                    "정수, 앞에서 선언한 const, len(배열), + - * / % 만 쓸 수 있다".into();
                 0
             }
         }
+    }
+
+    /// len(배열), width(맵 또는 스프라이트), height(..)
+    fn size(&self, f: &str, of: &str) -> Option<i64> {
+        Some(match (f, self.syms.get(of)?) {
+            ("len", Sym::Array(i)) => self.p.arrays[*i].init.len() as i64,
+            ("width", Sym::Map(i)) => self.p.maps[*i].w,
+            ("height", Sym::Map(i)) => self.p.maps[*i].h,
+            ("width", Sym::Sprite(i)) => self.p.sprites[*i].w,
+            ("height", Sym::Sprite(i)) => self.p.sprites[*i].h,
+            _ => return None,
+        })
     }
 
     fn ty(&mut self, t: &TyX) -> Ty {
@@ -267,6 +319,13 @@ impl Ck {
         cx.locals.len() - 1
     }
 
+    /// 입력을 읽어도 되는 자리인가. 입력은 틱마다 바뀌므로 규칙이 읽으면 뜻이 없다.
+    fn live(&mut self, cx: &Cx, loc: Loc) {
+        if cx.mode == Mode::Pure {
+            self.err("E019", loc, "입력은 fn 과 명세에서 읽을 수 없음").hint = "fn 에는 인자로 넘기고, 규칙에는 입력을 옮겨 적은 state 를 쓴다".into();
+        }
+    }
+
     fn key(&mut self, e: &Ex) -> u8 {
         if let X::Field(a, b) = &e.k {
             if a == "Key" {
@@ -315,8 +374,10 @@ impl Ck {
                         self.err("E016", loc, format!("`{n}` 은(는) 값이 아님"));
                         return bad;
                     }
-                    None if n == "mouse_x" => (K::MouseX, Kind::Int),
-                    None if n == "mouse_y" => (K::MouseY, Kind::Int),
+                    None if n == "mouse_x" || n == "mouse_y" => {
+                        self.live(cx, loc);
+                        (if n == "mouse_x" { K::MouseX } else { K::MouseY }, Kind::Int)
+                    }
                     None => {
                         self.unknown(n, loc, Some(cx));
                         return bad;
@@ -425,13 +486,34 @@ impl Ck {
                 cx.writes.insert("random".into());
                 (K::Rand(a.into(), b.into()), Kind::Int)
             }
-            X::Any(v, p, c) => {
-                let Some(pool) = self.pool(cx, p, loc) else { return bad };
-                let l = Local { name: v.clone(), ty: None, pool: Some(pool) };
+            X::Agg(how, v, over, body, text) => {
+                let (over, l) = match &**over {
+                    Around::Pool(p) => {
+                        if let (None, Some(Sym::Array(i))) = (cx.scope.iter().find(|s| s.0 == *p), self.syms.get(p)) {
+                            let n = self.p.arrays[*i].init.len();
+                            self.err("E016", loc, format!("`{p}` 은(는) 풀이 아니라 배열")).hint = format!("첨자로 돈다: ({v} in 0 to {}: {p}[{v}] ...)", n - 1);
+                            return bad;
+                        }
+                        let Some(pool) = self.pool(cx, p, loc) else { return bad };
+                        (Over::Pool(pool), Local { name: v.clone(), ty: None, pool: Some(pool) })
+                    }
+                    Around::Range(a, b) => {
+                        let (lo, hi) = (self.konst(a), self.konst(b));
+                        if lo > hi || hi - lo >= 65536 {
+                            self.err("E013", a.loc, format!("범위 {lo} to {hi}: 1~65536칸이어야 함"));
+                            return bad;
+                        }
+                        (Over::Range(lo, hi), Local { name: v.clone(), ty: Some(Ty { kind: Kind::Int, lo, hi }), pool: None })
+                    }
+                };
                 let slot = self.bind(cx, v, l, false, loc);
-                let c = self.want(cx, c, Kind::Bool, "any 조건");
+                let rand = std::mem::replace(&mut cx.rand_ok, false);
+                let kind = if *how == How::Sum { Kind::Int } else { Kind::Bool };
+                let body = self.want(cx, body, kind, if *how == How::Sum { "sum 의 값" } else { "모으는 조건" });
+                cx.rand_ok = rand;
                 cx.scope.pop();
-                (K::Any(pool, slot, c.into()), Kind::Bool)
+                let kind = if matches!(how, How::Any | How::All) { Kind::Bool } else { Kind::Int };
+                (K::Agg(Box::new(Agg { how: *how, over, slot, body, text: text.clone() })), kind)
             }
             X::Old(a) => {
                 if !cx.old_ok {
@@ -450,7 +532,7 @@ impl Ck {
     fn call(&mut self, cx: &mut Cx, n: &str, args: &[Ex], loc: Loc) -> E {
         let bad = lit(0, Kind::Bad, loc);
         let mk = |k, kind| E { k, kind, loc };
-        let arity = |c: &mut Ck, want: usize, sig: &str| {
+        let arity = |c: &mut Ck<'_>, want: usize, sig: &str| {
             if args.len() != want {
                 c.err("E015", loc, format!("{n} 인자 {}개 (필요: {want}개)", args.len())).hint = sig.to_string();
             }
@@ -461,9 +543,7 @@ impl Ck {
                 if !arity(self, 1, "held(Key.Left)") {
                     return bad;
                 }
-                if cx.mode == Mode::Pure {
-                    self.err("E019", loc, "입력은 fn 과 명세에서 읽을 수 없음").hint = "값을 인자로 넘긴다".into();
-                }
+                self.live(cx, loc);
                 let k = self.key(&args[0]);
                 mk(if n == "held" { K::Held(k) } else { K::Pressed(k) }, Kind::Bool)
             }
@@ -482,13 +562,8 @@ impl Ck {
             }
             "len" | "width" | "height" => {
                 if let [Ex { k: X::Name(a), .. }] = args {
-                    match (n, self.syms.get(a)) {
-                        ("len", Some(Sym::Array(i))) => return lit(self.p.arrays[*i].init.len() as i64, Kind::Int, loc),
-                        ("width", Some(Sym::Map(i))) => return lit(self.p.maps[*i].w, Kind::Int, loc),
-                        ("height", Some(Sym::Map(i))) => return lit(self.p.maps[*i].h, Kind::Int, loc),
-                        ("width", Some(Sym::Sprite(i))) => return lit(self.p.sprites[*i].w, Kind::Int, loc),
-                        ("height", Some(Sym::Sprite(i))) => return lit(self.p.sprites[*i].h, Kind::Int, loc),
-                        _ => {}
+                    if let Some(v) = self.size(n, a) {
+                        return lit(v, Kind::Int, loc);
                     }
                 }
                 self.err("E015", loc, format!("{n} 의 인자가 잘못됨")).hint =
@@ -798,8 +873,9 @@ impl Ck {
                 self.act(cx, loc, "play");
                 match self.syms.get(n) {
                     Some(Sym::Sound(i)) => S::Play(*i),
+                    Some(Sym::Music(i)) => S::Music(Some(*i)),
                     Some(_) => {
-                        self.err("E016", loc, format!("`{n}` 은(는) sound 가 아님"));
+                        self.err("E016", loc, format!("`{n}` 은(는) sound 나 music 이 아님"));
                         return None;
                     }
                     None => {
@@ -807,6 +883,10 @@ impl Ck {
                         return None;
                     }
                 }
+            }
+            SX::Hush => {
+                self.act(cx, loc, "stop music");
+                S::Music(None)
             }
             SX::Draw(cmd, args) => return self.draw(cx, cmd, args, loc),
         };
@@ -827,7 +907,7 @@ impl Ck {
             "text" => "text(x, y, 색, \"글자 {식}\") 또는 끝에 크기(1 to 8)",
             _ => "centered(y, 색, \"글자 {식}\") 또는 끝에 크기(1 to 8)",
         };
-        let bad = |c: &mut Ck| {
+        let bad = |c: &mut Ck<'_>| {
             c.err("E015", loc, format!("{cmd} 인자가 맞지 않음")).hint = sig.into();
             None
         };
@@ -906,8 +986,8 @@ impl Ck {
     }
 }
 
-/// 원본들을 읽어 IR로 만든다. (파일 이름, 내용, 명세인가)
-pub fn load(files: &[(String, String, bool)]) -> (Sources, Result<Program, Vec<Diag>>) {
+/// 원본들을 읽어 IR로 만든다. (파일 이름, 내용, 명세인가), 그림들
+pub fn load(files: &[(String, String, bool)], art: &Art) -> (Sources, Result<Program, Vec<Diag>>) {
     let src = Sources {
         names: files.iter().map(|f| f.0.clone()).collect(),
         texts: files.iter().map(|f| f.1.clone()).collect(),
@@ -921,7 +1001,7 @@ pub fn load(files: &[(String, String, bool)]) -> (Sources, Result<Program, Vec<D
         }
     }
     if errs.is_empty() {
-        let mut ck = Ck { p: Program::default(), syms: HashMap::new(), errs: vec![] };
+        let mut ck = Ck { art, p: Program::default(), syms: HashMap::new(), errs: vec![] };
         ck.program(items);
         errs = ck.errs;
         if errs.is_empty() {
@@ -933,15 +1013,30 @@ pub fn load(files: &[(String, String, bool)]) -> (Sources, Result<Program, Vec<D
     (src, Err(errs))
 }
 
-/// 검증기가 변화를 추적하지 않는 것(바뀌는 배열, any)을 읽는 곳
-fn untracked(p: &Program, e: &E) -> Option<Loc> {
+/// 증명기가 따라갈 수 없는 집계 (fn 안까지)
+fn untracked(p: &Program, e: &E) -> Option<(Loc, &'static str)> {
     let mut hit = None;
     e.walk(&mut |x| match &x.k {
-        K::Arr(a, _) if !p.arrays[*a].konst => hit = Some(x.loc),
-        K::Any(..) => hit = Some(x.loc),
-        K::Call(f, _) if untracked(p, &p.fns[*f].body).is_some() => hit = Some(x.loc),
+        K::Agg(a) => hit = hit.or(p.trackable(a).err().map(|why| (x.loc, why))),
+        K::Call(f, _) => hit = hit.or(untracked(p, &p.fns[*f].body).map(|h| (x.loc, h.1))),
         _ => {}
     });
+    hit
+}
+
+/// 집계 밖에서 바뀌는 배열을 읽는 곳 (fn 안까지)
+fn cell(p: &Program, e: &E) -> Option<Loc> {
+    let mut hit = None;
+    fn go(p: &Program, e: &E, hit: &mut Option<Loc>) {
+        match &e.k {
+            K::Agg(_) => return,
+            K::Arr(a, _) if !p.arrays[*a].konst => *hit = Some(e.loc),
+            K::Call(f, _) if cell(p, &p.fns[*f].body).is_some() => *hit = Some(e.loc),
+            _ => {}
+        }
+        e.each(&mut |x| go(p, x, hit));
+    }
+    go(p, e, &mut hit);
     hit
 }
 
@@ -967,7 +1062,7 @@ fn cycle(edges: &[Vec<usize>]) -> Option<usize> {
     (0..edges.len()).find_map(|i| go(i, edges, &mut mark))
 }
 
-impl Ck {
+impl Ck<'_> {
     fn program(&mut self, items: Vec<(Item, Loc)>) {
         let origin = Loc::default();
         // 1. 상수와 타입 이름
@@ -1020,14 +1115,12 @@ impl Ck {
                     }
                     (self.p.title, self.p.w, self.p.h, self.p.scale, self.p.fps) = (title.clone(), *w, *h, *scale, *fps);
                 }
-                Item::State(fs) => {
+                Item::State(fs, saved) => {
                     for (p, init) in fs {
                         let ty = self.ty(&p.ty);
-                        let init_loc = init.loc;
                         let init = self.initial(init, &ty, &p.name);
                         self.declare(&p.name, Sym::State(self.p.states.len()), p.loc);
-                        let _ = init_loc;
-                        self.p.states.push(StateD { name: p.name.clone(), ty, init });
+                        self.p.states.push(StateD { name: p.name.clone(), ty, init, saved: *saved });
                     }
                 }
                 Item::Pool(n, cap, fs) => {
@@ -1087,6 +1180,76 @@ impl Ck {
                     });
                     self.declare(n, Sym::Sprite(self.p.sprites.len()), loc);
                     self.p.sprites.push(SpriteD { name: n.clone(), w, h, px });
+                }
+                Item::Picture(n, file, cut) => {
+                    let cut: Vec<i64> = cut.iter().map(|e| self.konst(e)).collect();
+                    let (w, h, px) = match self.art.get(file) {
+                        Some(Ok(p)) => p.clone(),
+                        Some(Err(why)) => {
+                            let why = why.clone();
+                            self.err("E031", loc, format!("art/{file}: {why}")).hint = crate::help::hint("E031").into();
+                            (1, 1, vec![0])
+                        }
+                        None => {
+                            let have = self.art.keys().cloned().collect::<Vec<_>>().join(", ");
+                            self.err("E031", loc, format!("art/{file} 이(가) 없음")).hint =
+                                if have.is_empty() { "그림은 프로젝트의 art/ 폴더에 PNG로 넣는다".into() } else { format!("art/ 에 있는 것: {have}") };
+                            (1, 1, vec![0])
+                        }
+                    };
+                    let (x, y, cw, ch) = if let [x, y, cw, ch] = cut[..] { (x, y, cw, ch) } else { (0, 0, w, h) };
+                    let (w, h, px) = if x < 0 || y < 0 || cw < 1 || ch < 1 || x + cw > w || y + ch > h {
+                        self.err("E013", loc, format!("cut 이 그림({w}x{h}) 밖으로 나감"));
+                        (1, 1, vec![0])
+                    } else {
+                        let rows = (y..y + ch).flat_map(|r| px[(r * w + x) as usize..(r * w + x + cw) as usize].to_vec());
+                        (cw, ch, rows.collect())
+                    };
+                    self.declare(n, Sym::Sprite(self.p.sprites.len()), loc);
+                    self.p.sprites.push(SpriteD { name: n.clone(), w, h, px });
+                }
+                Item::Music(n, kv) => {
+                    let before = self.errs.len();
+                    let mut m = MusicD { name: n.clone(), tempo: 120, volume: 30, voices: vec![] };
+                    for (k, v) in kv {
+                        let voice = match k.as_str() {
+                            "square" => Some(Voice::Square),
+                            "pulse" => Some(Voice::Pulse),
+                            "triangle" => Some(Voice::Triangle),
+                            "drum" => Some(Voice::Drum),
+                            _ => None,
+                        };
+                        match (k.as_str(), v, voice) {
+                            ("tempo" | "volume", Note::Num(e), _) => {
+                                let v = self.konst(e);
+                                let (slot, lo, hi) = if k == "tempo" { (&mut m.tempo, 30, 300) } else { (&mut m.volume, 0, 100) };
+                                *slot = v.clamp(lo, hi);
+                                if v < lo || v > hi {
+                                    self.err("E013", e.loc, format!("{k}: {lo}~{hi}"));
+                                }
+                            }
+                            (_, Note::Line(s, l), Some(kind)) => match score(s, kind == Voice::Drum) {
+                                Ok(b) if b.is_empty() || b.len() > 1024 => drop(self.err("E013", *l, "악보 한 줄은 1~1024칸")),
+                                Ok(b) => m.voices.push((kind, b)),
+                                Err(w) => {
+                                    self.err("E013", *l, format!("악보에서 `{w}` 을(를) 읽을 수 없음")).hint = if kind == Voice::Drum {
+                                        "drum: k(킥) s(스네어) h(하이햇) .(쉼), 칸마다 띄어 쓴다".into()
+                                    } else {
+                                        "음 C4 C#4 Bb3 (옥타브 1~8), - 앞 음 이어 가기, . 쉼, | 마디 구분. 칸마다 띄어 쓴다".into()
+                                    };
+                                }
+                            },
+                            _ => {
+                                self.err("E010", loc, format!("music 에 `{k}` 을(를) 이렇게 쓸 수 없음")).hint =
+                                    "tempo: 수, volume: 수, square/pulse/triangle/drum: \"악보\"".into();
+                            }
+                        }
+                    }
+                    if m.voices.is_empty() && self.errs.len() == before {
+                        self.err("E013", loc, "소리 줄이 없는 music");
+                    }
+                    self.declare(n, Sym::Music(self.p.musics.len()), loc);
+                    self.p.musics.push(m);
                 }
                 Item::Sound(n, kv) => {
                     let mut s = SoundD { name: n.clone(), freq: 440, slide: 0, ms: 100, volume: 40, noise: 0 };
@@ -1258,7 +1421,7 @@ impl Ck {
                     m += &format!(" 실제로는 안 바꿈: {}.", extra.join(", "));
                 }
                 let fix = need.iter().cloned().collect::<Vec<_>>().join(", ");
-                self.err("E020", s.loc, m).hint = if need.is_empty() { "아무것도 바꾸지 않는 system 은 지운다".into() } else { format!("writes {fix}") };
+                self.err("E020", s.loc, m).hint = if need.is_empty() { "`writes` 를 지운다. 소리나 음악만 내는 system 이 아니면 할 일이 없는 것이다".into() } else { format!("writes {fix}") };
             }
         }
 
@@ -1321,9 +1484,12 @@ impl Ck {
                     let e = self.want(&mut cx, e, Kind::Bool, "규칙");
                     let mut old = false;
                     e.walk(&mut |x| old |= matches!(x.k, K::Old(_)));
-                    if let (RuleKind::Each(_), Some(l)) = (kind, untracked(&self.p, &e)) {
-                        self.err("E029", l, "each 규칙에서는 array 와 any(...) 를 쓸 수 없음").hint =
+                    if let (RuleKind::Each(_), Some(l)) = (kind, cell(&self.p, &e)) {
+                        self.err("E029", l, "each 규칙에서는 array 의 칸을 바로 읽을 수 없음").hint =
                             "원소의 필드, state, count, data, map 으로 쓴다. 배열 내용이 필요하면 필드에 복사해 둔다.".into();
+                    }
+                    if let Some((l, why)) = untracked(&self.p, &e) {
+                        self.err("E030", l, format!("증명기가 따라갈 수 없는 집계라서 규칙에 쓸 수 없음: {why}")).hint = crate::help::hint("E030").into();
                     }
                     if kind == RuleKind::Step && !old {
                         self.err("E027", loc, "step 규칙에 old(...) 가 없음").hint = "변화가 아니라 상태에 대한 규칙이면 always 를 쓴다".into();
@@ -1341,7 +1507,7 @@ impl Ck {
                 }
                 Item::Scenario { steps, text, .. } => {
                     let mut out = vec![];
-                    let mask = |c: &mut Ck, ks: &[Ex]| ks.iter().fold(0u16, |m, k| m | 1 << c.key(k));
+                    let mask = |c: &mut Ck<'_>, ks: &[Ex]| ks.iter().fold(0u16, |m, k| m | 1 << c.key(k));
                     let mut expects = 0;
                     for (s, l) in steps {
                         let a = match s {
@@ -1350,6 +1516,7 @@ impl Ck {
                             Step::Hold(ks, n) => Act::Hold(mask(self, ks), self.konst(n)),
                             Step::Mouse(x, y) => Act::Mouse(self.konst(x), self.konst(y)),
                             Step::Wait(n) => Act::Wait(self.konst(n)),
+                            Step::Restart => Act::Restart,
                             Step::Expect(e) => {
                                 expects += 1;
                                 Act::Expect(self.want(&mut cx, e, Kind::Bool, "expect"))
@@ -1392,7 +1559,11 @@ impl Ck {
                 let join = |v: &[i64]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
                 let meaning = match self.syms.get(w) {
                     Some(Sym::Const(v)) => v.to_string(),
-                    Some(Sym::State(i)) => self.show_ty(&self.p.states[*i].ty),
+                    Some(Sym::State(i)) => {
+                        let d = &self.p.states[*i];
+                        format!("{}{}", self.show_ty(&d.ty), if d.saved { " (꺼도 남음)" } else { "" })
+                    }
+                    Some(Sym::Sprite(i)) => format!("{}x{} 그림", self.p.sprites[*i].w, self.p.sprites[*i].h),
                     Some(Sym::Enum(i)) => self.p.enums[*i].variants.join(", "),
                     Some(Sym::Pool(i)) => {
                         let d = &self.p.pools[*i];
@@ -1440,7 +1611,7 @@ impl Ck {
         v
     }
 
-    fn grid<T>(&mut self, rows: &Names, loc: Loc, mut f: impl FnMut(&mut Ck, char, Loc) -> T) -> (i64, i64, Vec<T>) {
+    fn grid<T>(&mut self, rows: &Names, loc: Loc, mut f: impl FnMut(&mut Self, char, Loc) -> T) -> (i64, i64, Vec<T>) {
         let w = rows.first().map_or(0, |r| r.0.chars().count());
         if w == 0 {
             self.err("E013", loc, "빈 그림");

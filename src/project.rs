@@ -34,7 +34,7 @@ fn files(dir: &Path) -> Result<Vec<(String, String, bool)>, String> {
 }
 
 pub fn open(dir: &Path) -> Result<Result<Project, Vec<Diag>>, String> {
-    let (src, p) = crate::check::load(&files(dir)?);
+    let (src, p) = crate::check::load(&files(dir)?, &crate::picture::folder(&dir.join("art")));
     Ok(p.map(|p| Project { dir: dir.into(), src, p }))
 }
 

@@ -142,8 +142,15 @@ pub enum X {
     Neg(Box<Ex>),
     If(Box<Ex>, Box<Ex>, Box<Ex>),
     Rand(Box<Ex>, Box<Ex>),
-    Any(String, String, Box<Ex>),
+    /// any, all, count, sum: 도는 이름, 풀 이름 또는 범위, 본문, 원문
+    Agg(crate::ir::How, String, Box<Around>, Box<Ex>, String),
     Old(Box<Ex>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Around {
+    Pool(String),
+    Range(Ex, Ex),
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +183,8 @@ pub enum SX {
     Assume(Ex, String),
     Do(String, Vec<Ex>),
     Play(String),
+    /// stop music
+    Hush,
     Draw(String, Vec<Arg>),
 }
 
@@ -199,7 +208,16 @@ pub enum Step {
     Hold(Vec<Ex>, Ex),
     Mouse(Ex, Ex),
     Wait(Ex),
+    /// 게임을 껐다 켠다. save 만 남는다
+    Restart,
     Expect(Ex),
+}
+
+/// music 의 한 항목: 수 또는 악보 한 줄
+#[derive(Clone, Debug)]
+pub enum Note {
+    Num(Ex),
+    Line(String, Loc),
 }
 
 #[derive(Clone, Debug)]
@@ -216,14 +234,18 @@ pub enum Item {
     Game { title: String, w: i64, h: i64, scale: i64, fps: i64 },
     Const(String, Ex),
     Enum(String, Names),
-    State(Vec<(Param, Ex)>),
+    /// 참이면 save: 게임을 꺼도 남는다
+    State(Vec<(Param, Ex)>, bool),
     Pool(String, Ex, Vec<Param>),
     /// 이름, 길이, 원소 타입, 초깃값, 상수인가
     Array(String, Ex, TyX, Vec<Ex>, bool),
     Map(String, Names),
     Palette(Vec<(char, String, Loc)>),
     Sprite(String, Names),
+    /// 이름, art/ 의 파일, 잘라 낼 자리 (x, y, w, h)
+    Picture(String, String, Vec<Ex>),
     Sound(String, Vec<(String, Ex)>),
+    Music(String, Vec<(String, Note)>),
     Fn { name: String, params: Vec<Param>, ret: TyX, requires: Vec<Ex>, ensures: Vec<Ex>, body: Ex, text: String },
     Action { name: String, params: Vec<Param>, requires: Vec<Ex>, body: Vec<Stm> },
     System { name: String, when: Option<Ex>, writes: Names, body: Vec<Stm> },
@@ -245,7 +267,7 @@ pub struct Parser {
 type P<T> = Result<T, Diag>;
 
 const RESERVED: &[&str] = &[
-    "game", "const", "enum", "state", "pool", "array", "data", "map", "palette", "sprite", "sound", "fn", "action",
+    "game", "const", "enum", "state", "save", "pool", "array", "data", "map", "palette", "sprite", "sound", "music", "fn", "action",
     "system", "start", "draw", "tick", "intent", "rule", "goal", "scenario", "let", "var", "if", "then", "else",
     "match", "for", "in", "to", "keep", "spawn", "kill", "clear", "fill", "assert", "assume", "do", "play", "and",
     "or", "not", "implies", "true", "false", "rand", "any", "old", "when", "writes", "int", "bool",
@@ -434,6 +456,11 @@ impl Parser {
         }
         self.atom()
     }
+    /// `count(이름 in` 꼴인가. `count(풀)` 과 가린다.
+    fn gathers(&self) -> bool {
+        let at = |n: usize| self.t.get(self.i + n).map(|t| &t.0);
+        at(1) == Some(&Tok::P("(")) && matches!(at(2), Some(Tok::Id(_))) && matches!(at(3), Some(Tok::Id(w)) if w == "in")
+    }
     fn args(&mut self, close: &str) -> P<Vec<Ex>> {
         let mut v = vec![];
         while !self.eat(close) {
@@ -487,16 +514,31 @@ impl Parser {
                     self.want(")")?;
                     X::Old(a.into())
                 }
-                "any" => {
+                "any" | "all" | "count" | "sum" if s == "any" || self.gathers() => {
+                    let from = self.i;
                     self.next();
                     self.want("(")?;
                     let v = self.name()?;
                     self.want("in")?;
-                    let p = self.name()?;
+                    let a = self.expr()?;
+                    let over = if self.eat("to") {
+                        Around::Range(a, self.expr()?)
+                    } else if let X::Name(p) = a.k {
+                        Around::Pool(p)
+                    } else {
+                        return Err(Diag::new("E002", a.loc, format!("`{s}(x in 풀이름: ...)` 또는 `{s}(i in 0 to 9: ...)` 만 가능"))
+                            .hint("배열은 첨자로 돈다: count(i in 0 to len(board) - 1: board[i] == 0)"));
+                    };
                     self.want(":")?;
                     let e = self.expr()?;
                     self.want(")")?;
-                    X::Any(v, p, e.into())
+                    let how = match s.as_str() {
+                        "any" => crate::ir::How::Any,
+                        "all" => crate::ir::How::All,
+                        "count" => crate::ir::How::Count,
+                        _ => crate::ir::How::Sum,
+                    };
+                    X::Agg(how, v, over.into(), e.into(), self.canon(from))
                 }
                 _ => {
                     let n = self.name()?;
@@ -694,6 +736,11 @@ impl Parser {
                 self.next();
                 SX::Play(self.name()?)
             }
+            "stop" if matches!(&self.t[self.i + 1].0, Tok::Id(w) if w == "music") => {
+                self.next();
+                self.next();
+                SX::Hush
+            }
             w if DRAW.contains(&w) && matches!(self.t[self.i + 1].0, Tok::P("(")) => {
                 self.next();
                 self.next();
@@ -760,7 +807,7 @@ impl Parser {
     }
     /// 보고서와 명세 잠금에 쓰는 정규 문장. 주석과 줄바꿈은 무시하고 띄어쓰기를 고르게 한다.
     fn canon(&self, from: usize) -> String {
-        const STEPS: [&str; 6] = ["seed", "press", "hold", "wait", "mouse", "expect"];
+        const STEPS: [&str; 7] = ["seed", "press", "hold", "wait", "mouse", "restart", "expect"];
         let mut p = Parser { t: self.t[from..self.i].to_vec(), i: 0 };
         p.t.push((Tok::Eof, self.loc()));
         let story = matches!(p.peek(), Tok::Id(w) if w == "scenario");
@@ -832,7 +879,7 @@ impl Parser {
                 self.want("{")?;
                 Item::Enum(n, self.idents("}")?)
             }
-            "state" => {
+            "state" | "save" => {
                 self.want("{")?;
                 let mut fs = vec![];
                 while !self.eat("}") {
@@ -840,7 +887,7 @@ impl Parser {
                     self.want("=")?;
                     fs.push((p, self.expr()?));
                 }
-                Item::State(fs)
+                Item::State(fs, word == "save")
             }
             "pool" => {
                 let n = self.name()?;
@@ -886,7 +933,35 @@ impl Parser {
                 }
                 Item::Palette(v)
             }
-            "sprite" => Item::Sprite(self.name()?, self.rows()?),
+            "sprite" => {
+                let n = self.name()?;
+                if !self.eat("=") {
+                    return Ok(Item::Sprite(n, self.rows()?));
+                }
+                let file = self.string()?;
+                let mut cut = vec![];
+                if self.eat("cut") {
+                    self.want("(")?;
+                    cut = self.args(")")?;
+                    if cut.len() != 4 {
+                        return Err(Diag::new("E002", loc, "cut 에는 수 네 개가 필요함").hint("sprite 이름 = \"파일.png\" cut (x, y, 폭, 높이)"));
+                    }
+                }
+                Item::Picture(n, file, cut)
+            }
+            "music" => {
+                let n = self.name()?;
+                self.want("{")?;
+                let mut v = vec![];
+                while !self.eat("}") {
+                    let k = self.name()?;
+                    self.want(":")?;
+                    let l = self.loc();
+                    v.push((k, if matches!(self.peek(), Tok::Str(_)) { Note::Line(self.string()?, l) } else { Note::Num(self.expr()?) }));
+                    self.eat(",");
+                }
+                Item::Music(n, v)
+            }
             "sound" => {
                 let n = self.name()?;
                 self.want("{")?;
@@ -930,11 +1005,9 @@ impl Parser {
             "system" => {
                 let name = self.name()?;
                 let when = if self.eat("when") { Some(self.expr()?) } else { None };
-                if !self.eat("writes") {
-                    return Err(Diag::new("E008", loc, format!("system {name} 에 writes 가 없음"))
-                        .hint("바꾸는 상태를 모두 적는다: `system 이름 when 조건 writes a, b { ... }`"));
-                }
-                Item::System { name, when, writes: self.list()?, body: self.block()? }
+                // 없으면 아무것도 바꾸지 않는다는 뜻이다. 사실과 다르면 E020이 목록을 알려 준다
+                let writes = if self.eat("writes") { self.list()? } else { vec![] };
+                Item::System { name, when, writes, body: self.block()? }
             }
             "start" => Item::Start(self.block()?),
             "draw" => Item::Draw(self.block()?),
@@ -1001,10 +1074,12 @@ impl Parser {
                         Step::Mouse(x, y)
                     } else if self.eat("wait") {
                         Step::Wait(self.expr()?)
+                    } else if self.eat("restart") {
+                        Step::Restart
                     } else if self.eat("expect") {
                         Step::Expect(self.expr()?)
                     } else {
-                        return self.fail("seed, press, hold, mouse, wait, expect");
+                        return self.fail("seed, press, hold, mouse, wait, restart, expect");
                     };
                     steps.push((s, l));
                 }
@@ -1013,7 +1088,7 @@ impl Parser {
             _ => {
                 self.i = from;
                 return self.fail(
-                    "선언(game, const, enum, state, pool, array, data, map, palette, sprite, sound, fn, action, system, start, draw, tick / intent, rule, goal, scenario)",
+                    "선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, fn, action, system, start, draw, tick / intent, rule, goal, scenario)",
                 );
             }
         })
