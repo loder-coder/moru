@@ -1,5 +1,6 @@
 //! moru: AI가 쓰고, 기계가 검수하고, 사람은 의도만 확인하는 2D 게임 언어.
 
+mod art;
 mod audit;
 mod check;
 mod code;
@@ -12,6 +13,7 @@ mod play;
 mod project;
 mod render;
 mod sim;
+mod snap;
 mod solver;
 mod syntax;
 mod vc;
@@ -45,7 +47,12 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
         --input \"Start*1, Right+A*30, _*10, Click@50:60*1\"
         --replay <goal>  --tick <n>  --seed <n>  --save \"best=10\"
         --set \"mode=Over, score=40, board[3]=1\"   시작한 뒤 값을 바꾸고 이어 간다
+  moru art                     art/ 의 그림을 검사하고 출처 기록을 확인
+  moru art <그림.png>          만들어 온 그림을 진짜 도트로 고쳐 art/ 에 넣기
+        -o 이름  --size 32x32  --colors 16  --palette \"#1a1c2c,#f4f4f4\"  --cell 8.5
+        --key auto|none|#ff00ff  배경색   --source \"만든 곳\"  --license \"CC0-1.0\"  --replace
   moru explain [코드]          진단 코드 설명
+  moru licenses                moru 에 들어 있는 다른 사람의 코드와 글꼴
 ";
 
 struct Args {
@@ -85,8 +92,8 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
             continue;
         };
         let value = match k {
-            "json" | "fast" | "all" => String::new(),
-            "o" | "input" | "replay" | "tick" | "seed" | "save" | "set" | "max" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            "json" | "fast" | "all" | "replace" => String::new(),
+            "o" | "input" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -154,6 +161,8 @@ fn main() {
         "accept" => accept(&a),
         "audit" => run_audit(&a),
         "sim" | "shot" => simulate(&a, cmd == "shot"),
+        "art" => art_command(&a),
+        "licenses" => println!("{}\n\n{}\n\n{}", include_str!("../THIRD_PARTY_NOTICES.md"), include_str!("../assets/OFL.txt"), include_str!("../assets/CRATES.txt")),
         "explain" => {
             let want = a.pos.first();
             for (c, m, h) in help::CODES.iter().filter(|c| want.is_none_or(|w| w.eq_ignore_ascii_case(c.0))) {
@@ -162,6 +171,51 @@ fn main() {
         }
         _ => print!("{USAGE}"),
     }
+}
+
+fn art_command(a: &Args) {
+    let dir = Path::new("art");
+    if !Path::new("src").is_dir() {
+        die("게임 폴더 안에서 실행하세요 (src/ 가 있는 곳).");
+    }
+    let Some(from) = a.pos.first() else {
+        let all = art::check(dir).unwrap_or_else(|e| die(&e));
+        for (name, shown, bad) in &all {
+            println!("{name}  {shown}{}", bad.iter().map(|b| format!("\n    {b}")).collect::<String>());
+        }
+        return println!("그림 {}개, 손볼 곳 {}개", all.len(), all.iter().map(|x| x.2.len()).sum::<usize>());
+    };
+    let color = |s: &str| {
+        let h = s.trim().trim_start_matches('#');
+        let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).unwrap_or_else(|| die(&format!("`{s}`: 색은 #rrggbb")));
+        [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+    };
+    let size = a.get("size").map(|s| {
+        let v = s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        v.filter(|v: &(usize, usize)| (1..=1024).contains(&v.0) && (1..=1024).contains(&v.1)).unwrap_or_else(|| die("--size 32x32 꼴이어야 함 (1024 이하)"))
+    });
+    let o = snap::Options {
+        colors: a.num("colors", 16).clamp(1, 64) as usize,
+        palette: a.get("palette").map_or(vec![], |s| s.split(',').map(color).collect()),
+        cell: a.get("cell").map(|s| s.parse().unwrap_or_else(|_| die("--cell 에는 숫자가 필요합니다"))),
+        key: match a.get("key") {
+            None | Some("auto") => snap::Key::Auto,
+            Some("none") => snap::Key::None,
+            Some(c) => snap::Key::Color(color(c)),
+        },
+    };
+    let path = Path::new(from);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let i = art::Import { name: a.get("o").unwrap_or(&stem), from: &file, source: a.get("source"), license: a.get("license"), size, replace: a.has("replace") };
+    let bytes = std::fs::read(path).unwrap_or_else(|e| die(&format!("{from}: {e}")));
+    let (img, r) = art::import(dir, &bytes, &o, &i).unwrap_or_else(|e| die(&e));
+    let name = i.name.strip_suffix(".png").unwrap_or(i.name);
+    println!("art/{name}.png  {}x{}  색 {}  (칸 {:.2}, 맞음 {:.0}%{})", img.w, img.h, r.palette.len(), r.cell, r.fit * 100.0, r.key.map_or(String::new(), |k| format!(", 배경 #{:02x}{:02x}{:02x} 지움", k[0], k[1], k[2])));
+    if r.fit < 0.85 {
+        println!("    칸 안의 색이 고르지 않습니다. 원래 도트 그림이 아니거나 칸 크기를 잘못 찾았습니다. 결과를 보고, 틀렸으면 --cell 로 정하세요.");
+    }
+    println!("    sprite 이름 = \"{name}.png\"");
 }
 
 fn new(a: &Args) {

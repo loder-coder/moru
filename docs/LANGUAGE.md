@@ -56,6 +56,8 @@ music theme {                            // 되풀이되는 배경 음악. 칸 �
 
 `sprite boss = "boss.png"` 는 `art/boss.png` 를 그대로 쓴다. `sprite walk = "hero.png" cut (16, 0, 16, 16)` 은 그 그림에서 (x, y, 폭, 높이)만 잘라 쓴다. 반투명은 없다: 반보다 옅은 점은 투명, 나머지는 불투명이 된다.
 
+이미지 생성기의 "도트 느낌" 그림은 그대로 쓰지 말고 정리해서 넣는다: `moru art raw.png -o hero --size 16x16 --colors 12 --source "어디서" --license "무엇"`. 격자를 찾아 진짜 도트로 줄이고 배경을 지워 `art/hero.png` 로 만들며, 출처를 `art/assets.json` 에 적는다. 칸을 잘못 찾으면 `--cell 32`(원본에서 도트 하나의 크기), 정한 색만 쓰려면 `--palette "#1a1528,#f3c7a1"`, 배경은 `--key none` 또는 `--key "#00ff00"`. `moru art` 만 치면 `art/` 전체를 검사한다.
+
 `save` 의 값은 켤 때 **범위 안의 무엇이든** 될 수 있다고 보고 증명한다(저장 파일은 옛 버전이 남긴 것일 수도 있다). 그래서 `always best >= score` 는 되지만 `always best == score` 는 start에서 깨진다. 파일의 값이 범위 밖이면 초깃값으로 시작한다. 저장은 저절로 된다.
 
 색: `#RRGGBB` 또는 이름. 스프라이트 글자는 괄호 안:
