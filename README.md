@@ -36,7 +36,7 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 
 ## 게임에 쓸 수 있는 것
 
-스프라이트(글자 그림 또는 PNG), 맵, 도형, 한글 글자 · 효과음과 배경 음악(악보를 글자로 적는다) · 키보드, 마우스, 게임패드 · 꺼도 남는 값(`save`). 모두 언어 안에 있고 다른 도구가 필요 없다.
+스프라이트(글자 그림 또는 PNG. 생성기가 만든 가짜 도트는 `moru art` 가 진짜 도트로 정리한다), 맵, 도형, 한글 글자 · 효과음과 배경 음악(악보를 글자로 적는다) · 키보드, 마우스, 게임패드 · 꺼도 남는 값(`save`). 모두 언어 안에 있고 다른 도구가 필요 없다.
 
 ## 무엇이 다른가
 
@@ -54,4 +54,6 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 - [docs/DESIGN.md](docs/DESIGN.md) — 검수 방식, Rattle에서 가져온 개념, 믿어야 하는 것과 한계
 - [skill/SKILL.md](skill/SKILL.md) — AI의 작업 순서
 
-글꼴은 Galmuri11 (SIL OFL 1.1, [assets/OFL.txt](assets/OFL.txt)).
+앞으로 만들 것(에이전트, Studio, 에셋 과정)의 설계는 [제품 비전](docs/PRODUCT_VISION.md)과 [구현 순서](docs/IMPLEMENTATION_ROADMAP.md)에서 시작한다. 무엇이 되고 무엇이 아직 없는지는 [현재 상태 평가](docs/CURRENT_STATE_AUDIT.md)에 있다.
+
+글꼴은 Galmuri11 (SIL OFL 1.1). 가져다 쓴 코드와 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있고 `moru licenses` 로도 볼 수 있다. 만든 게임을 나눠 줄 때 함께 넣는다.
