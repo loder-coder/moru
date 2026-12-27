@@ -1,9 +1,10 @@
 # 사람도 AI 도구도 없이 도는 확인. 진짜 Claude Code(tests/clients/claude.py)와 성능 측정(benches/)은 여기서 돌지 않는다.
+#
+# 푸시할 때는 돌지 않는다. GitHub 의 Actions 화면에서 ci 를 골라 "Run workflow" 를 누를 때만 돈다.
+# 푸시마다 돌게 하려면 on 아래에 `push: { branches: [main] }` 과 `pull_request:` 를 더한다.
 name: ci
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

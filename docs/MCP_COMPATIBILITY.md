@@ -55,7 +55,7 @@ node official.mjs target/release/moru.exe            # SDK를 설치한 폴더�
 python tests/clients/claude.py target/release/moru.exe
 ```
 
-결과는 [현재 상태 평가](CURRENT_STATE_AUDIT.md)에 날짜와 함께 있다. CI 설정은 써 두었고, GitHub에서 도는 것은 푸시해야 확인된다.
+결과는 [현재 상태 평가](CURRENT_STATE_AUDIT.md)에 날짜와 함께 있다. CI는 Actions 화면에서 직접 누를 때만 돌고, GitHub에서 도는 것은 아직 확인하지 않았다.
 
 ## 하지 않은 것
 

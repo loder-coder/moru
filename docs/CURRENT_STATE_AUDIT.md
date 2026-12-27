@@ -95,7 +95,7 @@
 | 프로젝트 밖의 파일 막기 | 테스트 완료 (파일 심볼릭 링크만 권한이 없어 건너뜀) | [보안 모델](SECURITY_MODEL.md) |
 | 디딤돌, 긴 플레이, 여러 게임 | 테스트 완료 | [성능](SESSION_PERFORMANCE.md) |
 | 일어난 일, 지표, 들여다보기, 견주기, 사실과 판단의 분리 | 테스트 완료 | [AI QA 관찰](AI_QA_OBSERVABILITY.md) |
-| CI | 구현 완료. **GitHub에서 도는 것은 아직 확인하지 않음** | `.github/workflows/ci.yml` |
+| CI | 구현 완료. Actions 화면에서 직접 누를 때만 돈다. **GitHub에서 도는 것은 아직 확인하지 않음** | `.github/workflows/ci.yml` |
 | Windows가 아닌 곳 | 일부 구현: 소리와 게임패드가 빈 껍데기다. 빌드도 해 보지 않았다 | |
 | 저장하지 않은 플레이를 서버가 꺼진 뒤에도 남기기 | 미구현 | |
 | 옛 그림 되찾기, 결과물의 판 | 설계만 존재 | [결과물 대장](ARTIFACT_REGISTRY.md) |
