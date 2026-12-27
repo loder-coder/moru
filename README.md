@@ -30,7 +30,7 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 
 새 프로젝트 폴더에서 Claude Code를 열고 원하는 게임을 말하면 된다. AI는 `SKILL.md` 의 순서를 따른다.
 
-처음 열 때 Claude Code가 폴더를 신뢰하는지, `moru` 도구를 써도 되는지 묻는다. 허락하면 AI가 `moru mcp` 로 게임을 **켜 둔 채** 조작하고, 화면을 보고, 되감고, 고친 코드에서 같은 입력을 다시 돌려 볼 수 있다. 다른 AI 도구에는 명령 `moru mcp 폴더` 를 stdio MCP 서버로 등록한다.
+처음 열 때 Claude Code가 폴더를 신뢰하는지, `moru` 도구를 써도 되는지 묻는다. 허락하면 AI가 `moru mcp` 로 게임을 **켜 둔 채** 조작하고, 화면을 보고, 되감고, 고친 코드에서 같은 입력을 다시 돌려 볼 수 있다. 왜 그렇게 되었는지(어느 줄, 어떤 조건)도 엔진이 답한다. 다른 AI 도구에는 명령 `moru mcp 폴더` 를 stdio MCP 서버로 등록한다.
 
 `moru new` 는 AI가 스스로 승인하지 못하게 하는 Claude Code 설정과 git 저장소도 함께 만든다. `spec.lock` 의 변경 기록이 곧 "언제 무엇을 승인했는가"다.
 
@@ -56,6 +56,8 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 - [docs/DESIGN.md](docs/DESIGN.md) — 검수 방식, Rattle에서 가져온 개념, 믿어야 하는 것과 한계
 - [skill/SKILL.md](skill/SKILL.md) — AI의 작업 순서
 - [docs/GENRE_VALIDATION.md](docs/GENRE_VALIDATION.md) — 탑다운, 플랫포머, 쿼터뷰로 하는 장르 시험
+- [docs/AI_QA_OBSERVABILITY.md](docs/AI_QA_OBSERVABILITY.md) — AI가 플레이하며 문제를 찾는 도구: 일어난 일과 까닭, 지표
+- [docs/MCP_COMPATIBILITY.md](docs/MCP_COMPATIBILITY.md) · [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) · [docs/SESSION_PERFORMANCE.md](docs/SESSION_PERFORMANCE.md) — AI 도구와의 연결, 파일을 지키는 방법, 측정한 속도
 
 앞으로 만들 것(에이전트, Studio, 에셋 과정)의 설계는 [제품 비전](docs/PRODUCT_VISION.md)과 [구현 순서](docs/IMPLEMENTATION_ROADMAP.md)에서 시작한다. 무엇이 되고 무엇이 아직 없는지는 [현재 상태 평가](docs/CURRENT_STATE_AUDIT.md)에 있다.
 

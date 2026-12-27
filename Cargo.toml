@@ -16,3 +16,7 @@ debug = false
 
 [profile.dev]
 opt-level = 1
+
+[[bench]]
+name = "session"
+harness = false

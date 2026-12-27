@@ -31,17 +31,7 @@ pub struct Diag {
 
 impl Diag {
     pub fn new(code: &'static str, loc: Loc, message: impl Into<String>) -> Diag {
-        Diag {
-            code,
-            loc,
-            at: String::new(),
-            message: message.into(),
-            source: String::new(),
-            context: None,
-            counterexample: None,
-            reproduced: None,
-            hint: String::new(),
-        }
+        Diag { code, loc, at: String::new(), message: message.into(), source: String::new(), context: None, counterexample: None, reproduced: None, hint: String::new() }
     }
     pub fn hint(mut self, h: impl Into<String>) -> Diag {
         self.hint = h.into();

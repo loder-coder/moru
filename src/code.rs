@@ -94,6 +94,28 @@ pub struct SaveL {
     pub names: Vec<String>,
 }
 
+/// 문장 하나가 어느 줄에서 왔고 무엇에 싸여 있는가. 실행에는 쓰지 않고 지켜볼 때만 읽는다 (watch.rs)
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub at: u32,
+    pub loc: Loc,
+    /// 바로 바깥의 조건이나 반복
+    pub up: Option<u32>,
+    pub kind: Wrap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wrap {
+    /// 싸지 않거나, 수를 세는 반복
+    Plain,
+    /// 조건이 참이라서, match 의 가지라서
+    When,
+    /// 조건이 거짓이라서, 풀이 가득 차서
+    Else,
+    /// 풀의 원소를 담는 지역 슬롯
+    Each(Reg),
+}
+
 /// 함수 하나: 시작 위치와 프레임 크기
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Func {
@@ -134,6 +156,9 @@ pub struct Code {
     pub expects: Vec<Vec<usize>>,
     /// 한 틱(모든 system + draw)에서 실행될 수 있는 명령의 최댓값
     pub worst: u64,
+    /// 위치 순. 배포 파일에는 넣지 않는다
+    #[serde(skip)]
+    pub lines: Vec<Line>,
 }
 
 pub const RNG: usize = 0;
@@ -161,6 +186,8 @@ struct Gen<'a> {
     acts: Vec<usize>,
     act_cost: Vec<u64>,
     in_old: bool,
+    /// 지금 문장을 바로 싸고 있는 줄
+    up: Option<u32>,
 }
 
 pub fn compile(p: &Program, checked: bool) -> Code {
@@ -222,6 +249,7 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         acts: vec![usize::MAX; p.actions.len()],
         act_cost: vec![0; p.actions.len()],
         in_old: false,
+        up: None,
     };
     for i in 0..p.fns.len() {
         g.function(i);
@@ -329,6 +357,7 @@ impl<'a> Gen<'a> {
         self.bnd = locals.iter().map(|l| l.ty.map_or((0, 0), |t| (t.lo as i128, t.hi as i128))).collect();
         self.next = locals.len() as Reg;
         self.max = self.next + 1;
+        self.up = None;
         self.here()
     }
     fn end(&mut self, at: u32) -> usize {
@@ -512,7 +541,13 @@ impl<'a> Gen<'a> {
                 }
             }
             K::Field(..) | K::Alive(_) => {
-                let (s, f) = if let K::Field(s, f) = e.k { (s as Reg, f as u16 + 1) } else if let K::Alive(s) = e.k { (s as Reg, 0) } else { unreachable!() };
+                let (s, f) = if let K::Field(s, f) = e.k {
+                    (s as Reg, f as u16 + 1)
+                } else if let K::Alive(s) = e.k {
+                    (s as Reg, 0)
+                } else {
+                    unreachable!()
+                };
                 self.emit(if self.in_old { I::OldF(to, s, f) } else { I::LoadF(to, s, f) });
             }
             K::Id(s) => {
@@ -673,9 +708,30 @@ impl<'a> Gen<'a> {
     fn block(&mut self, b: &'a [St]) {
         for s in b {
             let keep = self.next;
+            let kind = match &s.k {
+                S::If(..) | S::Match(..) => Wrap::When,
+                S::ForPool { slot, .. } => Wrap::Each(*slot as Reg),
+                _ => Wrap::Plain,
+            };
+            self.line(s.loc, kind);
             self.stmt(s);
             self.next = keep;
         }
+    }
+
+    fn line(&mut self, loc: Loc, kind: Wrap) {
+        self.c.lines.push(Line { at: self.here(), loc, up: self.up, kind });
+    }
+    /// 방금 적은 줄에 싸인 문장들
+    fn inner(&mut self, line: usize, b: &'a [St]) {
+        let up = self.up.replace(line as u32);
+        self.block(b);
+        self.up = up;
+    }
+    /// 그 줄의 조건이 거짓일 때의 문장들
+    fn other(&mut self, loc: Loc, b: &'a [St]) {
+        self.line(loc, Wrap::Else);
+        self.inner(self.c.lines.len() - 1, b);
     }
 
     fn ranged(&mut self, e: &E, t: &Ty, loc: Loc, name: &str) -> Reg {
@@ -688,6 +744,7 @@ impl<'a> Gen<'a> {
 
     fn stmt(&mut self, s: &'a St) {
         let loc = s.loc;
+        let line = self.c.lines.len() - 1;
         match &s.k {
             S::Let(slot, ty, e) => {
                 let b = bounds(self.p, e, &self.bnd, self.locals);
@@ -732,7 +789,7 @@ impl<'a> Gen<'a> {
                 let r = self.val(c);
                 let j = self.emit(I::Jz(r, 0));
                 let base = self.cost;
-                self.block(a);
+                self.inner(line, a);
                 if b.is_empty() {
                     self.patch(j);
                     return;
@@ -740,7 +797,7 @@ impl<'a> Gen<'a> {
                 let k = self.emit(I::Jmp(0));
                 let ca = std::mem::replace(&mut self.cost, base);
                 self.patch(j);
-                self.block(b);
+                self.other(loc, b);
                 self.cost = self.cost.max(ca);
                 self.patch(k);
             }
@@ -760,7 +817,7 @@ impl<'a> Gen<'a> {
                     let miss = self.emit(I::Jmp(0));
                     hits.into_iter().for_each(|h| self.patch(h));
                     let before = self.cost;
-                    self.block(b);
+                    self.inner(line, b);
                     worst = worst.max(self.cost - before);
                     self.cost = before;
                     outs.push(self.emit(I::Jmp(0)));
@@ -772,7 +829,7 @@ impl<'a> Gen<'a> {
             S::ForPool { slot, pool, keep, body } => {
                 self.each(*pool, *slot, |g| {
                     g.keeps(keep);
-                    g.block(body);
+                    g.inner(line, body);
                     None
                 });
             }
@@ -789,7 +846,7 @@ impl<'a> Gen<'a> {
                 self.emit(I::Le(t, i, end));
                 let out = self.emit(I::Jz(t, 0));
                 self.keeps(keep);
-                self.block(body);
+                self.inner(line, body);
                 self.emit(I::Add(i, i, one));
                 self.emit(I::Jmp(top));
                 self.patch(out);
@@ -810,7 +867,7 @@ impl<'a> Gen<'a> {
                 }
                 let k = self.emit(I::Jmp(0));
                 self.patch(full);
-                self.block(els);
+                self.other(loc, els);
                 self.patch(k);
             }
             S::Kill(slot) => {

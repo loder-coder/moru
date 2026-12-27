@@ -1,0 +1,22 @@
+{
+  "names": {
+    "맞음": "hp down",
+    "적이 맞음": "foes.hp down",
+    "적을 잡음": "foes kill",
+    "휘두름": "swing up",
+    "이김": "mode -> Win",
+    "끝남": "mode -> Over"
+  },
+  "pairs": [
+    {
+      "after": "hp down",
+      "expect": "sound hurt",
+      "within": 0
+    },
+    {
+      "after": "foes kill",
+      "expect": "sound hit",
+      "within": 0
+    }
+  ]
+}

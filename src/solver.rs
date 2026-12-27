@@ -609,9 +609,7 @@ impl Search {
         }
         match self.solve() {
             Ok(Res::Closed(p, _)) => Outcome::Proved(p),
-            Ok(Res::Sat) => {
-                Outcome::Counter(self.sx.vars.iter().map(|v| (*v, self.sx.val[self.sx.names[v]].n)).collect())
-            }
+            Ok(Res::Sat) => Outcome::Counter(self.sx.vars.iter().map(|v| (*v, self.sx.val[self.sx.names[v]].n)).collect()),
             Ok(Res::Unknown(w)) => Outcome::Unknown(w),
             Err(_) => Outcome::Unknown("수가 너무 커짐"),
         }
@@ -646,7 +644,11 @@ mod tests {
             return F::Le(Lin { t, c: r.below(13) as i128 - 6 });
         }
         let fs = (0..2 + r.below(2)).map(|_| random(r, depth - 1)).collect();
-        if r.below(2) == 0 { F::And(fs) } else { F::Or(fs) }
+        if r.below(2) == 0 {
+            F::And(fs)
+        } else {
+            F::Or(fs)
+        }
     }
 
     fn eval(f: &F, x: &[i128]) -> bool {

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 pub struct Rng(pub u64);
 impl Rng {
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
         let mut z = self.0;
@@ -42,6 +43,9 @@ impl Trace {
             Some(r) if r.0 == i => r.1 += n,
             _ => self.runs.push((i, n)),
         }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
     pub fn len(&self) -> u32 {
         self.runs.iter().map(|r| r.1).sum()
@@ -532,7 +536,7 @@ pub fn fuzz(p: &Program, c: &Code, runs: u64, ticks: u32, seen: &mut [bool]) -> 
                 let mut bot = Bot { rng: Rng(id * 104_729 + 5), keys: &keys, mouse, w: p.w, h: p.h };
                 let mut vm = Vm::new(c, id as i64 + 1, true);
                 // 저장 파일에는 무엇이든 들어 있을 수 있다. 셋 중 한 판은 처음 켠 것으로 한다
-                let saves = if id % 3 == 0 { vec![] } else { c.saves.iter().map(|s| (s.name.clone(), s.lo + bot.rng.below((s.hi - s.lo + 1) as u64) as i64)).collect() };
+                let saves = if id.is_multiple_of(3) { vec![] } else { c.saves.iter().map(|s| (s.name.clone(), s.lo + bot.rng.below((s.hi - s.lo + 1) as u64) as i64)).collect() };
                 vm.load(&saves);
                 let mut t = Trace { seed: id as i64 + 1, saves, runs: vec![] };
                 let mut r = vm.begin();

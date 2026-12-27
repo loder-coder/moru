@@ -24,11 +24,15 @@ description: 자연어 요청으로 2D 게임을 만들거나 고칠 때 쓴다.
    - 재미, 느낌, 예쁨 → `manual`
    - 규칙이 `src/` 의 fn을 부르면 그 fn의 버그까지 믿게 된다. 짧은 조건은 규칙에 그대로 풀어 적는다.
 3. **코드**: `src/` 를 쓴다.
-   - 그림은 작으면 `sprite` 에 글자로 직접 찍는다. 받은 그림 파일은 `moru art 파일 -o 이름 --size 16x16` 으로 정리해서 넣고, `moru shot` 으로 게임 안에서 본다.
+   - 그림은 작으면 `sprite` 에 글자로 직접 찍는다. 받은 그림 파일은 프로젝트 안(`raw/`)에 두고 `moru art raw/파일.png -o 이름 --size 16x16` 으로 정리해서 넣고(프로젝트 밖의 파일은 사람이 터미널에서 허락해야 읽는다), `moru shot` 으로 게임 안에서 본다.
 4. **고치기**: `moru check --fast --json` 을 고칠 때마다 돌린다(보통 1초 안). 통과하면 `moru check`.
 5. **직접 해 보기**: `game_start` 같은 moru 도구(MCP)가 있으면 게임을 켜 둔 채 해 본다.
    - 긴 구간은 `game_step` 에 `until` 을 붙여 한 번에 간다: `input: "Right*600", until: "hp < 3 or mode == Mode.Over"`. 움직임은 `game_shot` 의 `last: 8` 로 연속 장면을 본다.
-   - 이상하면 `game_goto` 로 그 직전으로 가서 원인을 찾는다. 고친 뒤에는 `game_start` 의 `again` 으로 **같은 입력**을 새 코드에서 다시 돌려 고쳐졌는지 확인한다.
+   - 왜 그렇게 되었는지는 짐작하지 말고 `game_events` 에 묻는다. 체력이 줄어든 틱, 그 줄, 그 조건, 그때 닿은 적까지 엔진이 답한다. 화면에서 이상한 것을 보면 `game_inspect` 에 그 점의 `x`, `y` 나 `foes[2]` 를 준다.
+   - 한 판을 마치면 `game_metrics` 를 본다. `look_here` 가 먼저 살펴볼 곳이고, `game_save_trace` 도 같은 것을 알려 준다. 눌러도 반응 없는 키(no_effect), 살아 있는데 보이지 않는 것(alive_but_unseen. outside 는 화면 밖이라 흔하고, not_drawn 과 covered 를 먼저 본다), 바뀌었는데 화면이 그대로인 순간(changed_but_screen_same), 목표에 오래 가까워지지 않은 것(ticks_since_best)은 살펴볼 곳이다. 일부러 그런 것일 수도 있으니 화면과 코드로 확인하고 말한다.
+   - 이상하면 `game_goto` 로 그 직전으로 가서 원인을 찾는다. 고친 뒤에는 `game_start` 의 `again` 으로 **같은 입력**을 새 코드에서 다시 돌리고, `game_compare` 로 옛 게임과 견주어 고치려던 것만 달라졌는지 확인한다.
+   - 자주 셀 일은 프로젝트의 `qa.json` 에 이름을 붙인다: `{"names": {"맞음": "hp down", "끝남": "mode -> Over"}, "pairs": [{"after": "hp down", "expect": "sound hurt", "within": 0}]}`. 검수에는 쓰이지 않는다.
+   - 엔진이 잰 것과 네가 본 느낌을 섞어 말하지 않는다. 느낌과 의심은 `game_save_trace` 의 `note` 에 적는다.
    - 찾은 버그는 `game_save_trace` 의 `expect` 로 시나리오를 만들어 spec에 제안한다. 다시 생기지 않는다.
    - `set` 으로 만든 상태는 화면을 보는 데만 쓴다. 거기서 일어난 일은 실제로 일어날 수 있다는 증거가 아니다.
 6. **눈과 귀**: 도구가 없으면 명령으로 한다. 음악과 소리는 들어 볼 수 없으니 사용자에게 확인을 부탁한다. 화면은 `moru shot --tick 60 --input "Start*1, _*59" -o a.png` 로, 상태는 `moru sim ...` 으로 확인한다. 저장된 목표 기록도 볼 수 있다: `--replay 목표이름 --tick 300`. 저장된 값이 있는 채로 켜 보려면 `--save "best=10"`, 가기 어려운 화면은 `--set "mode=Win, score=300"`, 조건까지만 가려면 `--until "gems == 5"`.

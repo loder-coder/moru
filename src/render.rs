@@ -42,11 +42,30 @@ pub struct Canvas {
     pub w: i64,
     pub h: i64,
     pub px: Vec<u32>,
+    /// 있으면 색 대신 몇 번째 그리기인지를 칠하고(1부터), 그리기마다 처음에 칠한 점의 수를 센다
+    pub owners: Option<Vec<u32>>,
 }
 
 impl Canvas {
     pub fn new(w: i64, h: i64) -> Canvas {
-        Canvas { w, h, px: vec![0; (w * h) as usize] }
+        Canvas { w, h, px: vec![0; (w * h) as usize], owners: None }
+    }
+    /// 어느 점을 누가 칠했는지 보는 화면
+    pub fn traced(w: i64, h: i64) -> Canvas {
+        Canvas { owners: Some(vec![]), ..Canvas::new(w, h) }
+    }
+
+    fn fill(&mut self, from: i64, to: i64, c: u32) {
+        let row = &mut self.px[from as usize..to as usize];
+        match &mut self.owners {
+            None => row.fill(c),
+            Some(v) => {
+                let me = v.len() as u32;
+                // 한 그리기가 같은 점을 두 번 칠해도 한 번으로 센다
+                *v.last_mut().unwrap() += row.iter().filter(|p| **p != me).count() as u32;
+                row.fill(me);
+            }
+        }
     }
 
     fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, c: u32) {
@@ -54,14 +73,14 @@ impl Canvas {
         let (y0, y1) = (y.clamp(0, self.h), y.saturating_add(h).clamp(0, self.h));
         if x0 < x1 {
             for y in y0..y1 {
-                self.px[(y * self.w + x0) as usize..(y * self.w + x1) as usize].fill(c);
+                self.fill(y * self.w + x0, y * self.w + x1, c);
             }
         }
     }
 
     fn dot(&mut self, x: i64, y: i64, c: u32) {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.px[(y * self.w + x) as usize] = c;
+            self.fill(y * self.w + x, y * self.w + x + 1, c);
         }
     }
 
@@ -91,8 +110,11 @@ impl Canvas {
         // 화면 밖 멀리의 좌표도 안전하게
         let v = a.map(|x| x.clamp(-1 << 30, 1 << 30));
         let col = |i: usize| a[i] as u32 & 0xffffff;
+        if let Some(v) = &mut self.owners {
+            v.push(0);
+        }
         match d {
-            Draw::Background => self.px.fill(col(0)),
+            Draw::Background => self.fill(0, self.w * self.h, col(0)),
             Draw::Rect => self.rect(v[0], v[1], v[2], v[3], col(4)),
             Draw::Frame => {
                 let (x, y, w, h, c) = (v[0], v[1], v[2], v[3], col(4));

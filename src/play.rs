@@ -8,18 +8,7 @@ use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const MAP: &[(Key, u8)] = &[
-    (Key::Left, 0),
-    (Key::Right, 1),
-    (Key::Up, 2),
-    (Key::Down, 3),
-    (Key::Z, 4),
-    (Key::Space, 4),
-    (Key::X, 5),
-    (Key::Enter, 6),
-    (Key::LeftShift, 7),
-    (Key::RightShift, 7),
-];
+const MAP: &[(Key, u8)] = &[(Key::Left, 0), (Key::Right, 1), (Key::Up, 2), (Key::Down, 3), (Key::Z, 4), (Key::Space, 4), (Key::X, 5), (Key::Enter, 6), (Key::LeftShift, 7), (Key::RightShift, 7)];
 
 /// 기록이 있으면 그대로 재생하고, 끝나면 사람이 이어서 한다. 그때는 저장하지 않는다.
 pub fn play(c: &Code, badge: &str, trace: Option<Trace>, save: PathBuf) -> Result<(), String> {
@@ -114,7 +103,11 @@ impl Store<'_> {
             self.kept = now;
             self.dirty = true;
         }
-        if self.dirty && self.wrote.elapsed() > Duration::from_secs(1) { self.write() } else { Ok(()) }
+        if self.dirty && self.wrote.elapsed() > Duration::from_secs(1) {
+            self.write()
+        } else {
+            Ok(())
+        }
     }
 
     fn write(&mut self) -> std::io::Result<()> {
@@ -163,7 +156,8 @@ pub fn write_save(c: &Code, v: &[(String, i64)]) -> String {
 pub fn save_path(title: &str) -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let name: String = title.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
-    base.join("moru").join(name.trim()).join("save.json")
+    let name = crate::fence::name(name.trim()).map_or_else(|_| format!("game {}", name.trim()), String::from);
+    base.join("moru").join(name).join("save.json")
 }
 
 /// 게임패드 버튼과 왼쪽 스틱 → 키. A는 Key.A, B와 X는 Key.B, Back은 Key.Select.

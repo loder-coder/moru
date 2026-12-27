@@ -1,14 +1,16 @@
 //! art/ 폴더의 PNG를 스프라이트로 읽는다.
 
 use crate::check::{Art, Picture};
+use crate::fence::Fence;
 use crate::snap::Img;
-use std::path::Path;
 
-pub fn folder(dir: &Path) -> Art {
-    let Ok(d) = std::fs::read_dir(dir) else { return Art::new() };
-    let files = d.filter_map(|e| e.ok().map(|e| e.path()));
-    let pngs = files.filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
-    pngs.map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| decode(&b)))).collect()
+/// 그림 파일의 크기
+pub const MOST: u64 = 32 << 20;
+
+/// 프로젝트의 art/ 에 있는 모든 PNG. 읽지 못한 것은 까닭을 담아 둔다 (쓰는 곳에서 오류가 된다)
+pub fn folder(f: &Fence) -> Result<Art, String> {
+    let names = f.list("art", ".png")?;
+    Ok(names.into_iter().map(|n| (n.clone(), f.read(&format!("art/{n}"), MOST).and_then(|b| decode(&b)))).collect())
 }
 
 /// 반보다 옅은 점은 투명으로 본다. 엔진에는 반투명이 없다.

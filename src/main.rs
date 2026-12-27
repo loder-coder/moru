@@ -1,5 +1,6 @@
 //! moru: AI가 쓰고, 기계가 검수하고, 사람은 의도만 확인하는 2D 게임 언어.
 
+use fence::Fence;
 use moru::*;
 use project::{Level, Lock, Project};
 use serde_json::json;
@@ -75,7 +76,9 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
         };
         let value = match k {
             "json" | "fast" | "all" | "replace" => String::new(),
-            "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => {
+                v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다")))
+            }
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -116,7 +119,7 @@ fn main() {
             let level = if a.has("fast") { Level::Fast } else { Level::Full };
             let v = project::verify(&p, level);
             if level == Level::Full {
-                v.save(&p);
+                v.save(&p).unwrap_or_else(|e| eprintln!("검수 결과를 남기지 못함: {e}"));
             }
             if a.has("json") {
                 println!("{}", serde_json::to_string_pretty(&v.json(&p.p)).unwrap());
@@ -130,7 +133,8 @@ fn main() {
             let trace = a.get("replay").map(|g| p.trace(g).unwrap_or_else(|| die(&format!("proof/{g}.trace 가 없습니다. 먼저 moru check 를 실행하세요."))));
             // 검수 전에도 시험해 볼 수 있지만, 안전 검사를 켜고 창에 표시한다
             let checked = code::compile(&p.p, true);
-            if let Err(e) = play::play(&checked, " [개발 실행 — 검사 켜짐]", trace, p.dir.join("proof/play.save.json")) {
+            let kept = fence(&p.dir).folder("proof").unwrap_or_else(|e| die(&e)).join("play.save.json");
+            if let Err(e) = play::play(&checked, " [개발 실행 — 검사 켜짐]", trace, kept) {
                 die(&format!("실행이 멈췄습니다: {e}"));
             }
         }
@@ -156,13 +160,43 @@ fn main() {
     }
 }
 
+fn fence(dir: &Path) -> Fence {
+    Fence::new(dir).unwrap_or_else(|e| die(&e))
+}
+
+/// 프로젝트 밖의 파일은 사람이 터미널에서 허락할 때만 다룬다. 네트워크 경로는 열어 보기 전에 묻는다
+fn outside(f: &Fence, path: &Path, what: &str) {
+    let text = path.to_string_lossy();
+    let far = text.starts_with("\\\\") || text.starts_with("//");
+    if !far && (f.holds(path) || std::fs::symlink_metadata(path).is_err()) {
+        return;
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        die(&format!("{text}: 프로젝트 밖의 파일입니다. {what}려면 사람이 터미널 창에서 직접 실행하거나, 파일을 프로젝트 안으로 옮기세요."));
+    }
+    println!("{text}: 프로젝트 밖의 파일입니다. {what}려면 y 를 입력하세요:");
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+    if s.trim() != "y" {
+        die("그만두었습니다.");
+    }
+}
+
+/// 결과를 쓸 자리. 같은 종류의 파일만 덮어쓴다: 이름을 잘못 적어 소스를 지우는 일을 막는다
+fn output(f: &Fence, path: &Path, kind: &[u8], what: &str) {
+    outside(f, path, "덮어쓰");
+    if path.is_file() && !std::fs::read(path).is_ok_and(|b| b.starts_with(kind)) {
+        die(&format!("{}: 이미 있는 파일이 {what}이(가) 아니라 덮어쓰지 않습니다.", path.display()));
+    }
+}
+
 fn art_command(a: &Args) {
-    let dir = Path::new("art");
     if !Path::new("src").is_dir() {
         die("게임 폴더 안에서 실행하세요 (src/ 가 있는 곳).");
     }
+    let f = fence(Path::new("."));
     let Some(from) = a.pos.first() else {
-        let all = art::check(dir).unwrap_or_else(|e| die(&e));
+        let all = art::check(&f).unwrap_or_else(|e| die(&e));
         for (name, shown, bad) in &all {
             println!("{name}  {shown}{}", bad.iter().map(|b| format!("\n    {b}")).collect::<String>());
         }
@@ -173,10 +207,19 @@ fn art_command(a: &Args) {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let file = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let i = art::Import { name: a.get("o").unwrap_or(&stem), from: &file, source: a.get("source"), license: a.get("license"), size, replace: a.has("replace") };
-    let bytes = std::fs::read(path).unwrap_or_else(|e| die(&format!("{from}: {e}")));
-    let (img, r) = art::import(dir, &bytes, &o, &i).unwrap_or_else(|e| die(&e));
+    outside(&f, path, "읽어 art/ 에 넣으");
+    let bytes = fence::load(path, from, picture::MOST).unwrap_or_else(|e| die(&e));
+    let (img, r) = art::import(&f, &bytes, &o, &i).unwrap_or_else(|e| die(&e));
     let name = i.name.strip_suffix(".png").unwrap_or(i.name);
-    println!("art/{name}.png  {}x{}  색 {}  (칸 {:.2}, 맞음 {:.0}%{})", img.w, img.h, r.palette.len(), r.cell, r.fit * 100.0, r.key.map_or(String::new(), |k| format!(", 배경 #{:02x}{:02x}{:02x} 지움", k[0], k[1], k[2])));
+    println!(
+        "art/{name}.png  {}x{}  색 {}  (칸 {:.2}, 맞음 {:.0}%{})",
+        img.w,
+        img.h,
+        r.palette.len(),
+        r.cell,
+        r.fit * 100.0,
+        r.key.map_or(String::new(), |k| format!(", 배경 #{:02x}{:02x}{:02x} 지움", k[0], k[1], k[2]))
+    );
     if r.fit < 0.85 {
         println!("    칸 안의 색이 고르지 않습니다. 원래 도트 그림이 아니거나 칸 크기를 잘못 찾았습니다. 결과를 보고, 틀렸으면 --cell 로 정하세요.");
     }
@@ -283,7 +326,8 @@ fn simulate(a: &Args, shot: bool) {
     }
     if shot {
         let file = a.get("o").unwrap_or("shot.png");
-        std::fs::write(file, s.frames(&[s.tick()])[0].png(2)).unwrap_or_else(|e| die(&format!("{file}: {e}")));
+        output(&fence(&s.pr.dir), Path::new(file), b"\x89PNG", "그림");
+        fence::replace(Path::new(file), &s.frames(&[s.tick()])[0].png(2)).unwrap_or_else(|e| die(&format!("{file}: {e}")));
         out["image"] = file.into();
     }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -293,6 +337,7 @@ fn simulate(a: &Args, shot: bool) {
 fn build(a: &Args) {
     let p = open(a);
     let name = a.get("o").map_or_else(|| p.dir.join("game.exe"), PathBuf::from);
+    output(&fence(&p.dir), &name, b"MZ", "실행 파일");
     match bundle::build(&p, &std::env::current_exe().unwrap(), &name) {
         Ok(v) => println!("{} ({}) — 증명 {}/{}", name.display(), v.status, v.proved(), v.obls.len()),
         Err((v, why)) => {

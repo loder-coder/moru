@@ -5,9 +5,11 @@
 이미지 생성기가 내놓는 "도트 느낌" 그림은 도트 그림이 아니다. 칸의 크기가 들쭉날쭉하고, 경계가 번지고, 색이 수만 가지다. `moru art`는 그것을 진짜 도트로 되돌린다.
 
 ```
-moru art raw.png -o hero --size 16x16 --colors 12 --source "만든 곳" --license "CC0-1.0"
+moru art raw/hero.png -o hero --size 16x16 --colors 12 --source "만든 곳" --license "CC0-1.0"
 moru art                                   # art/ 전체 검사
 ```
+
+받은 그림은 프로젝트 안(`raw/`)에 둔다. 프로젝트 밖의 파일은 사람이 터미널에서 허락해야 읽고, AI의 `art_import`는 읽지 못한다 ([보안 모델](SECURITY_MODEL.md)).
 
 1. 반투명을 없애고, 네 귀퉁이의 색이 같으면 배경으로 보고 **가장자리에서 이어진 곳만** 지운다.
 2. 세로줄과 가로줄의 경계를 재서 격자를 찾는다.

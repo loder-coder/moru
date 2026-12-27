@@ -1,0 +1,14 @@
+{
+  "names": {
+    "보석을 주움": "gems kill",
+    "걸음": "step up",
+    "이김": "mode -> Win"
+  },
+  "pairs": [
+    {
+      "after": "gems kill",
+      "expect": "sound pick",
+      "within": 0
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+# 사람도 AI 도구도 없이 도는 확인. 진짜 Claude Code(tests/clients/claude.py)와 성능 측정(benches/)은 여기서 돌지 않는다.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST: 1.100.0
+
+jobs:
+  lint:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $env:RUST --profile minimal --component clippy,rustfmt
+      - run: rustup default $env:RUST
+      - run: cargo fmt --check
+      - run: cargo clippy --release --all-targets --locked -- -D warnings
+
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # 언어·검증기·플레이 / 장르 / MCP / 파일 보안
+        suite: ["--lib", "--test genres", "--test mcp", "--test security"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $env:RUST --profile minimal
+      - run: rustup default $env:RUST
+      - run: cargo test --release --locked ${{ matrix.suite }}
+
+  clients:
+    # 우리가 만들지 않은 클라이언트: 공식 SDK 둘과 공식 스키마
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup toolchain install $env:RUST --profile minimal
+      - run: rustup default $env:RUST
+      - run: cargo build --release --locked
+      - run: pip install mcp==2.4.1 jsonschema==4.26.0
+      - run: python tests/clients/official.py target/release/moru.exe
+      - run: |
+          mkdir sdk
+          Copy-Item tests/clients/official.mjs sdk/
+          npm install --prefix sdk --ignore-scripts @modelcontextprotocol/sdk@1.32.3
+          node sdk/official.mjs target/release/moru.exe

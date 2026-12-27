@@ -77,7 +77,7 @@ AI가 코드를 많이 쓰면 병목은 "사람이 읽고 믿는 일"이 된다.
 - 무작위 시험만으로는 36종 중 9종을 놓쳤다(별칭인 kill, 표의 합동, 합의 가장자리, 갈래마다 다르게 쓴 칸). 그 부분은 손으로 쓴 단위 시험에 기대고 있으므로, `vc.rs` 의 배열과 합 처리를 고칠 때 가장 조심해야 한다.
 - 심은 결함은 우리가 떠올린 것들뿐이다. 전부 잡는다고 검증기에 버그가 없다는 뜻은 아니다.
 
-다시 해 보기: `cargo test --release` (양은 환경 변수 `MORU_FUZZ`, 시작 번호는 `MORU_SEED`), `python tools/plant.py`.
+다시 해 보기: `cargo test --release` (양은 환경 변수 `MORU_FUZZ`, 시작 번호는 `MORU_SEED`), `python tools/plant.py`. 켜 둔 게임, 관찰, 파일 울타리, MCP에는 `python tools/plant_play.py`가 결함 19종을 심는다.
 
 ## 한계
 

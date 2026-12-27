@@ -21,7 +21,7 @@ PLANTS = [
     ("별칭 무시: 배열의 칸", "            let x = self.choose(w, hit, &v, &k.v);\n            known.push(Known { v: x, ..k });", "            known.push(k);"),
     ("each 규칙: 전역 변화 무시", "            if moved && self.dry == 0 {", "            if false && moved && self.dry == 0 {"),
     ("each 규칙: spawn 검사 빠짐", "                    self.element_ok(&mut a, &el, loc);", "                    let _ = &el;"),
-    ("each 규칙: 합의 변화를 무시", "                || sums.iter().any(|i| old.sum[*i] != w.g.sum[*i]);", "                || sums.iter().any(|_| false);"),
+    ("each 규칙: 합의 변화를 무시", " || sums.iter().any(|i| old.sum[*i] != w.g.sum[*i]);", " || sums.iter().any(|_| false);"),
     ("한 칸 차이: < 를 <= 로", "    l.c += 1;\n    le(l)", "    le(l)"),
     ("나눗셈 나머지 상한 오류", "leq(a, &add(&bq, &con(b.c - 1), 1))", "leq(a, &add(&bq, &con((b.c - 2).max(0)), 1))"),
     ("갈래 합치기에서 값 하나를 잃음", "                x.push(same(&out, v));", "                x.push(same(&out, &vs[0])); let _ = v;"),
@@ -36,7 +36,7 @@ PLANTS = [
     ("합: 죽은 원소도 센다", "        let on = a.or(b).map_or(yes(), |e| e.alive.clone());", "        let on = yes();"),
     ("합: 범위 밖의 칸도 센다", "            let on = self.inside(*k, &at);\n            self.nudge", "            let on = yes();\n            self.nudge"),
     ("합: 나머지 자리를 하나 덜 센다", "        let others = add(&self.size(&w.g, k), &con(1), -1);", "        let others = add(&self.size(&w.g, k), &con(2), -1);"),
-    ("합: 상태가 바뀌어도 그대로라고 봄", "            next.push((k, if up && down {", "            next.push((k, if up || down {"),
+    ("합: 상태가 바뀌어도 그대로라고 봄", "                if up && down {\n                    old", "                if up || down {\n                    old"),
     ("합: 본문이 읽는 개수가 바뀌어도 그대로", "        for k in &shaken {\n            w.g.sum[*k] = self.any_sum(w, *k);", "        for k in &shaken {\n            let _ = k;"),
     ("합: fill 이 자리마다 다른 값을 같다고 봄", "only_index(self.sums[k].body, self.sums[k].slot, self.p) {", "true {"),
     ("합: 반복이 합의 변화를 잊음", "        for k in &moved {\n            w.g.sum[*k] = self.any_sum(&mut w, *k);", "        for k in &moved {\n            let _ = k;"),
@@ -47,12 +47,12 @@ PLANTS = [
     ("칸: 갈래를 맞출 때 쓰지 않은 갈래의 값을 옛 값으로 봄", "                    if let Some(v) = self.derive(o, a, i) {", "                    if let Some(v) = Some(self.old_cell(a, i)) {"),
     ("칸: 오래된 칸을 버리고도 나머지를 안다고 봄", "                if k.wrote {\n                    w.cells[a].rest = Rest::Unknown;", "                if false {\n                    w.cells[a].rest = Rest::Unknown;"),
     ("칸: 반복이 바꾼 배열을 옛 값 그대로라고 봄", "            w.cells[*a] = Cells::default();\n        }\n        let moved", "            w.cells[*a] = Cells { known: vec![], rest: Rest::Old };\n        }\n        let moved"),
-    ("칸: 옛 칸을 읽을 때 지금 칸을 봄", "if self.in_old { self.old_cell(*a, &i) } else", "if false { self.old_cell(*a, &i) } else"),
+    ("칸: 옛 칸을 읽을 때 지금 칸을 봄", "if self.in_old {\n                    self.old_cell(*a, &i)", "if false {\n                    self.old_cell(*a, &i)"),
 ]
 
 base = open(os.path.join(src, "src/vc.rs"), encoding="utf-8").read()
 os.makedirs(work, exist_ok=True)
-for d in ["src", "assets", "template", "skill", "docs", "examples", "genres", "tests"]:
+for d in ["src", "assets", "template", "skill", "docs", "examples", "genres", "tests", "benches"]:
     shutil.copytree(os.path.join(src, d), os.path.join(work, d), dirs_exist_ok=True)
 for f in ["Cargo.toml", "Cargo.lock", "THIRD_PARTY_NOTICES.md"]:
     shutil.copy(os.path.join(src, f), work)

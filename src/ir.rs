@@ -119,8 +119,19 @@ pub enum S {
     Fill(usize, E),
     If(E, Vec<St>, Vec<St>),
     Match(E, Vec<(Vec<i64>, Vec<St>)>),
-    ForPool { slot: usize, pool: usize, keep: Vec<E>, body: Vec<St> },
-    ForRange { slot: usize, lo: E, hi: E, keep: Vec<E>, body: Vec<St> },
+    ForPool {
+        slot: usize,
+        pool: usize,
+        keep: Vec<E>,
+        body: Vec<St>,
+    },
+    ForRange {
+        slot: usize,
+        lo: E,
+        hi: E,
+        keep: Vec<E>,
+        body: Vec<St>,
+    },
     Spawn(usize, Vec<E>, Vec<St>),
     Kill(usize),
     Clear(usize),
@@ -442,7 +453,11 @@ pub fn exprs<'a>(b: &'a [St], f: &mut dyn FnMut(&'a E)) {
             S::Do(_, es) => es.iter().for_each(&mut *f),
             S::Draw(_, es, parts) => {
                 es.iter().for_each(&mut *f);
-                parts.iter().for_each(|p| if let Part::Num(e) = p { f(e) });
+                parts.iter().for_each(|p| {
+                    if let Part::Num(e) = p {
+                        f(e)
+                    }
+                });
             }
             S::Kill(_) | S::Clear(_) | S::Play(_) | S::Music(_) => {}
         }

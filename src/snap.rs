@@ -172,11 +172,7 @@ fn oklab(c: &[f32; 3]) -> [f32; 3] {
     let l = (0.41222146 * r + 0.53633255 * g + 0.051445995 * b).cbrt();
     let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
     let s = (0.08830246 * r + 0.28171885 * g + 0.6299787 * b).cbrt();
-    [
-        0.21045426 * l + 0.7936178 * m - 0.004072047 * s,
-        1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
-        0.025904037 * l + 0.78277177 * m - 0.80867577 * s,
-    ]
+    [0.21045426 * l + 0.7936178 * m - 0.004072047 * s, 1.9779985 * l - 2.4285922 * m + 0.4505937 * s, 0.025904037 * l + 0.78277177 * m - 0.80867577 * s]
 }
 
 /// 고정된 씨앗의 k-means++. 같은 그림에서는 언제나 같은 색이 나온다
@@ -185,7 +181,7 @@ fn cluster(px: &[[f32; 3]], k: usize) -> Vec<[u8; 3]> {
     let mut count: HashMap<[u8; 3], f64> = HashMap::new();
     px.iter().for_each(|p| *count.entry(p.map(|c| c as u8)).or_default() += 1.0);
     let mut all: Vec<([u8; 3], f64)> = count.into_iter().collect();
-    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all.sort_by_key(|c| c.0);
     if all.len() <= k {
         return all.into_iter().map(|c| c.0).collect();
     }
@@ -264,18 +260,18 @@ const MIN_CUTS: usize = 4;
 fn profiles(img: &Img) -> (Vec<f64>, Vec<f64>) {
     let gray = |x, y| {
         let p = img.at(x, y);
-        if p[3] == 0 { 0.0 } else { 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64 + 16.0 }
+        if p[3] == 0 {
+            0.0
+        } else {
+            0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64 + 16.0
+        }
     };
     let (mut c, mut r) = (vec![0.0; img.w], vec![0.0; img.h]);
-    for y in 0..img.h {
-        for x in 1..img.w {
-            c[x] += f64::abs(gray(x, y) - gray(x - 1, y));
-        }
+    for (x, c) in c.iter_mut().enumerate().skip(1) {
+        *c = (0..img.h).map(|y| f64::abs(gray(x, y) - gray(x - 1, y))).sum();
     }
-    for y in 1..img.h {
-        for x in 0..img.w {
-            r[y] += f64::abs(gray(x, y) - gray(x, y - 1));
-        }
+    for (y, r) in r.iter_mut().enumerate().skip(1) {
+        *r = (0..img.w).map(|x| f64::abs(gray(x, y) - gray(x, y - 1))).sum();
     }
     (c, r)
 }
@@ -287,7 +283,14 @@ fn profiles(img: &Img) -> (Vec<f64>, Vec<f64>) {
 /// 두 칸을 묶으면 작은 세부가 사라져 이 값이 뛰고, 반 칸으로 쪼개면 그대로다.
 fn step(img: &Img, px: &[f64], py: &[f64]) -> f64 {
     let mut ids: HashMap<Px, u8> = HashMap::from([(CLEAR, 0)]);
-    let id: Vec<u8> = img.px.iter().map(|p| { let n = ids.len() as u8; *ids.entry(*p).or_insert(n) }).collect();
+    let id: Vec<u8> = img
+        .px
+        .iter()
+        .map(|p| {
+            let n = ids.len() as u8;
+            *ids.entry(*p).or_insert(n)
+        })
+        .collect();
     let top = (img.w.min(img.h) as f64 / 6.0).max(4.0);
     let mut tried: Vec<(f64, f64)> = vec![];
     let mut s = 3.6;
@@ -342,7 +345,11 @@ fn loss(id: &[u8], n: usize, img: &Img, cols: &[usize], rows: &[usize]) -> f64 {
             all += total as f64;
         }
     }
-    if all == 0.0 { 1.0 } else { bad / all }
+    if all == 0.0 {
+        1.0
+    } else {
+        bad / all
+    }
 }
 
 /// 가장 뚜렷한 경계에서 양쪽으로 한 칸씩 나아간다.
@@ -512,11 +519,19 @@ pub mod tests {
             let wide = (half / 3 + r.below(half * 2 / 3 + 1)) as usize;
             (0..=wide).for_each(|d| [n / 2 - 1 - d, n / 2 + d].iter().for_each(|x| body[y * n + x] = true));
         }
-        let near = |x: usize, y: usize| [(1, 0), (0, 1), (2, 1), (1, 2)].iter().any(|(i, j)| (x + i).checked_sub(1).is_some_and(|x| (y + j).checked_sub(1).is_some_and(|y| x < n && y < n && body[y * n + x])));
+        let near = |x: usize, y: usize| {
+            [(1, 0), (0, 1), (2, 1), (1, 2)].iter().any(|(i, j)| (x + i).checked_sub(1).is_some_and(|x| (y + j).checked_sub(1).is_some_and(|y| x < n && y < n && body[y * n + x])))
+        };
         let mut px = vec![CLEAR; n * n];
         for y in 0..n {
             for x in 0..n {
-                px[y * n + x] = if body[y * n + x] { c[(y * 3 / n + (x + y) % 5 / 4) % 3] } else if near(x, y) { [20, 16, 32, 255] } else { CLEAR };
+                px[y * n + x] = if body[y * n + x] {
+                    c[(y * 3 / n + (x + y) % 5 / 4) % 3]
+                } else if near(x, y) {
+                    [20, 16, 32, 255]
+                } else {
+                    CLEAR
+                };
             }
         }
         for x in [n / 2 - 3, n / 2 + 2] {
@@ -531,7 +546,11 @@ pub mod tests {
         let mut r = Rng(seed);
         let at = |x: f64, y: f64| {
             let p = s.at(((x / cell) as usize).min(s.w - 1), ((y / cell) as usize).min(s.h - 1));
-            if p[3] == 0 { [back[0], back[1], back[2]] } else { [p[0], p[1], p[2]] }
+            if p[3] == 0 {
+                [back[0], back[1], back[2]]
+            } else {
+                [p[0], p[1], p[2]]
+            }
         };
         let mut px = vec![];
         for y in 0..h {
@@ -604,7 +623,12 @@ pub mod tests {
             let r = snap(&drift(&m, cell, wobble, 6, seed), &auto(8)).unwrap();
             same(&crop(&r.img), &crop(&m)) > 0.95
         };
-        let all: Vec<(bool, f64, f64, u64)> = [false, true].iter().flat_map(|f| [6.0, 9.4, 14.2, 25.0].map(|c| (*f, c))).flat_map(|(f, c)| [0.0, 0.06, 0.12].map(|w| (f, c, w))).flat_map(|(f, c, w)| (0..12).map(move |s| (f, c, w, s))).collect();
+        let all: Vec<(bool, f64, f64, u64)> = [false, true]
+            .iter()
+            .flat_map(|f| [6.0, 9.4, 14.2, 25.0].map(|c| (*f, c)))
+            .flat_map(|(f, c)| [0.0, 0.06, 0.12].map(|w| (f, c, w)))
+            .flat_map(|(f, c, w)| (0..12).map(move |s| (f, c, w, s)))
+            .collect();
         let good: usize = std::thread::scope(|sc| {
             let hs: Vec<_> = all.chunks(all.len() / 8).map(|v| sc.spawn(move || v.iter().filter(|a| one(a.0, a.1, a.2, a.3)).count())).collect();
             hs.into_iter().map(|h| h.join().unwrap()).sum()

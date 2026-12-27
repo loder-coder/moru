@@ -13,10 +13,7 @@ pub enum Tok {
     Eof,
 }
 
-const PUNCT: &[&str] = &[
-    "->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "{", "}", "(", ")", "[", "]", "<", ">", "=", "+", "-", "*", "/",
-    "%", ",", ":", ".",
-];
+const PUNCT: &[&str] = &["->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "{", "}", "(", ")", "[", "]", "<", ">", "=", "+", "-", "*", "/", "%", ",", ":", "."];
 
 pub fn lex(file: u16, src: &str) -> Result<Vec<(Tok, Loc)>, Diag> {
     let cs: Vec<char> = src.chars().collect();
@@ -50,10 +47,7 @@ pub fn lex(file: u16, src: &str) -> Result<Vec<(Tok, Loc)>, Diag> {
             let s: String = cs[start..i].iter().filter(|c| **c != '_').collect();
             match s.parse::<i64>() {
                 Ok(n) if n <= 1 << 40 => Tok::Int(n),
-                _ => {
-                    return Err(Diag::new("E001", loc, format!("숫자 `{s}` 를 읽을 수 없음"))
-                        .hint("수는 10진 정수뿐이다. 소수가 필요하면 단위를 잘게 쪼갠다 (예: 1/16 픽셀 단위)."))
-                }
+                _ => return Err(Diag::new("E001", loc, format!("숫자 `{s}` 를 읽을 수 없음")).hint("수는 10진 정수뿐이다. 소수가 필요하면 단위를 잘게 쪼갠다 (예: 1/16 픽셀 단위).")),
             }
         } else if c.is_alphabetic() || c == '_' {
             while i < cs.len() && (cs[i].is_alphanumeric() || cs[i] == '_') {
@@ -231,7 +225,13 @@ pub type Names = Vec<(String, Loc)>;
 
 #[derive(Clone, Debug)]
 pub enum Item {
-    Game { title: String, w: i64, h: i64, scale: i64, fps: i64 },
+    Game {
+        title: String,
+        w: i64,
+        h: i64,
+        scale: i64,
+        fps: i64,
+    },
     Const(String, Ex),
     Enum(String, Names),
     /// 참이면 save: 게임을 꺼도 남는다
@@ -246,17 +246,56 @@ pub enum Item {
     Picture(String, String, Vec<Ex>),
     Sound(String, Vec<(String, Ex)>),
     Music(String, Vec<(String, Note)>),
-    Fn { name: String, params: Vec<Param>, ret: TyX, requires: Vec<Ex>, ensures: Vec<Ex>, body: Ex, text: String },
-    Action { name: String, params: Vec<Param>, requires: Vec<Ex>, body: Vec<Stm> },
-    System { name: String, when: Option<Ex>, writes: Names, body: Vec<Stm> },
+    Fn {
+        name: String,
+        params: Vec<Param>,
+        ret: TyX,
+        requires: Vec<Ex>,
+        ensures: Vec<Ex>,
+        body: Ex,
+        text: String,
+    },
+    Action {
+        name: String,
+        params: Vec<Param>,
+        requires: Vec<Ex>,
+        body: Vec<Stm>,
+    },
+    System {
+        name: String,
+        when: Option<Ex>,
+        writes: Names,
+        body: Vec<Stm>,
+    },
     Start(Vec<Stm>),
     Draw(Vec<Stm>),
     Tick(Names),
     // spec/
-    Intent { id: String, text: String, manual: bool },
-    Rule { name: String, intents: Names, rule: RuleX, text: String },
-    Goal { name: String, intents: Names, reach: Ex, within: Ex, toward: Option<Ex>, text: String },
-    Scenario { name: String, intents: Names, steps: Vec<(Step, Loc)>, text: String },
+    Intent {
+        id: String,
+        text: String,
+        manual: bool,
+    },
+    Rule {
+        name: String,
+        intents: Names,
+        rule: RuleX,
+        text: String,
+    },
+    Goal {
+        name: String,
+        intents: Names,
+        reach: Ex,
+        within: Ex,
+        toward: Option<Ex>,
+        text: String,
+    },
+    Scenario {
+        name: String,
+        intents: Names,
+        steps: Vec<(Step, Loc)>,
+        text: String,
+    },
 }
 
 pub struct Parser {
@@ -267,10 +306,9 @@ pub struct Parser {
 type P<T> = Result<T, Diag>;
 
 const RESERVED: &[&str] = &[
-    "game", "const", "enum", "state", "save", "pool", "array", "data", "map", "palette", "sprite", "sound", "music", "fn", "action",
-    "system", "start", "draw", "tick", "intent", "rule", "goal", "scenario", "let", "var", "if", "then", "else",
-    "match", "for", "in", "to", "keep", "spawn", "kill", "clear", "fill", "assert", "assume", "do", "play", "and",
-    "or", "not", "implies", "true", "false", "rand", "any", "old", "when", "writes", "int", "bool",
+    "game", "const", "enum", "state", "save", "pool", "array", "data", "map", "palette", "sprite", "sound", "music", "fn", "action", "system", "start", "draw", "tick", "intent", "rule", "goal",
+    "scenario", "let", "var", "if", "then", "else", "match", "for", "in", "to", "keep", "spawn", "kill", "clear", "fill", "assert", "assume", "do", "play", "and", "or", "not", "implies", "true",
+    "false", "rand", "any", "old", "when", "writes", "int", "bool",
 ];
 
 const CMP: [&str; 6] = ["==", "!=", "<=", ">=", "<", ">"];
@@ -329,9 +367,7 @@ impl Parser {
     }
     fn name(&mut self) -> P<String> {
         match self.peek().clone() {
-            Tok::Id(s) if RESERVED.contains(&s.as_str()) => {
-                Err(Diag::new("E002", self.loc(), format!("`{s}` 은(는) 예약어라서 이름으로 쓸 수 없음")))
-            }
+            Tok::Id(s) if RESERVED.contains(&s.as_str()) => Err(Diag::new("E002", self.loc(), format!("`{s}` 은(는) 예약어라서 이름으로 쓸 수 없음"))),
             Tok::Id(s) => {
                 self.next();
                 Ok(s)
@@ -565,8 +601,7 @@ impl Parser {
         let loc = self.loc();
         if self.eat("int") {
             if !self.is("[") {
-                return Err(Diag::new("E003", loc, "int 에는 범위가 필요함")
-                    .hint("int[0 to 100] 처럼 최솟값과 최댓값(둘 다 포함)을 쓴다"));
+                return Err(Diag::new("E003", loc, "int 에는 범위가 필요함").hint("int[0 to 100] 처럼 최솟값과 최댓값(둘 다 포함)을 쓴다"));
             }
             self.want("[")?;
             let a = self.expr()?;
@@ -642,7 +677,8 @@ impl Parser {
                 self.next();
                 if matches!(&self.t[self.i + 1].0, Tok::P("=")) {
                     let n = self.name()?;
-                    return Err(Diag::new("E002", loc, format!("var `{n}` 에 타입이 없음")).hint(format!("바뀌는 값은 범위가 계약이다: `var {n}: int[0 to 9] = ..`, `var {n}: bool = false`. 바뀌지 않으면 `let {n} = ..`")));
+                    return Err(Diag::new("E002", loc, format!("var `{n}` 에 타입이 없음"))
+                        .hint(format!("바뀌는 값은 범위가 계약이다: `var {n}: int[0 to 9] = ..`, `var {n}: bool = false`. 바뀌지 않으면 `let {n} = ..`")));
                 }
                 let p = self.param()?;
                 self.want("=")?;
@@ -680,8 +716,7 @@ impl Parser {
                     let k = self.keeps()?;
                     SX::ForPool(v, p, k, self.block()?)
                 } else {
-                    return Err(Diag::new("E002", a.loc, "`for x in 풀이름` 또는 `for i in 0 to 9` 만 가능")
-                        .hint("`to` 는 끝 값을 포함한다"));
+                    return Err(Diag::new("E002", a.loc, "`for x in 풀이름` 또는 `for i in 0 to 9` 만 가능").hint("`to` 는 끝 값을 포함한다"));
                 }
             }
             "spawn" => {
@@ -698,8 +733,7 @@ impl Parser {
                     }
                 }
                 if !self.eat("else") {
-                    return Err(Diag::new("E004", loc, "spawn 에는 else 가 필요함")
-                        .hint("풀이 가득 찼을 때 할 일을 쓴다. 할 일이 없으면 `else { }`."));
+                    return Err(Diag::new("E004", loc, "spawn 에는 else 가 필요함").hint("풀이 가득 찼을 때 할 일을 쓴다. 할 일이 없으면 `else { }`."));
                 }
                 SX::Spawn(p, fs, self.block()?)
             }
@@ -725,8 +759,7 @@ impl Parser {
                 self.next();
                 let e = self.expr()?;
                 if !matches!(self.peek(), Tok::Str(_)) {
-                    return Err(Diag::new("E005", loc, "assume 에는 이유가 필요함")
-                        .hint("assume 식 \"왜 참인지\" — 검수 보고서에 그대로 공개된다"));
+                    return Err(Diag::new("E005", loc, "assume 에는 이유가 필요함").hint("assume 식 \"왜 참인지\" — 검수 보고서에 그대로 공개된다"));
                 }
                 SX::Assume(e, self.string()?)
             }
@@ -751,11 +784,7 @@ impl Parser {
                 let mut v = vec![];
                 while !self.eat(")") {
                     let l = self.loc();
-                    v.push(if matches!(self.peek(), Tok::Str(_)) {
-                        Arg::S(self.string()?, l)
-                    } else {
-                        Arg::E(self.expr()?)
-                    });
+                    v.push(if matches!(self.peek(), Tok::Str(_)) { Arg::S(self.string()?, l) } else { Arg::E(self.expr()?) });
                     if !self.is(")") {
                         self.want(",")?;
                     }
@@ -844,8 +873,7 @@ impl Parser {
             let is_spec = matches!(word.as_str(), "intent" | "rule" | "goal" | "scenario");
             if RESERVED.contains(&word.as_str()) && is_spec != spec {
                 let dir = if is_spec { "spec/" } else { "src/" };
-                return Err(Diag::new("E006", loc, format!("`{word}` 은(는) {dir} 폴더에 둔다"))
-                    .hint("사람은 spec/ 만 읽고 src/ 는 기계가 검수한다. 둘을 섞을 수 없다."));
+                return Err(Diag::new("E006", loc, format!("`{word}` 은(는) {dir} 폴더에 둔다")).hint("사람은 spec/ 만 읽고 src/ 는 기계가 검수한다. 둘을 섞을 수 없다."));
             }
             self.next();
             v.push((self.item(&word, loc, from)?, loc));
@@ -1005,7 +1033,9 @@ impl Parser {
                     requires.push(self.expr()?);
                 }
                 if self.kw("ensures") {
-                    return Err(Diag::new("E002", self.loc(), "action 에는 ensures 가 없음").hint("action 은 부르는 자리마다 본문을 펼쳐 증명하므로 필요 없다. 보장할 것이 있으면 본문 끝에 assert 로 적는다"));
+                    return Err(
+                        Diag::new("E002", self.loc(), "action 에는 ensures 가 없음").hint("action 은 부르는 자리마다 본문을 펼쳐 증명하므로 필요 없다. 보장할 것이 있으면 본문 끝에 assert 로 적는다")
+                    );
                 }
                 Item::Action { name, params, requires, body: self.block()? }
             }
@@ -1094,9 +1124,7 @@ impl Parser {
             }
             _ => {
                 self.i = from;
-                return self.fail(
-                    "선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, fn, action, system, start, draw, tick / intent, rule, goal, scenario)",
-                );
+                return self.fail("선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, fn, action, system, start, draw, tick / intent, rule, goal, scenario)");
             }
         })
     }

@@ -3,6 +3,7 @@
 
 use crate::code::*;
 use crate::diag::Loc;
+use crate::ir::Draw;
 use crate::render::Canvas;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,6 +35,35 @@ pub struct Vm<'c> {
     checked: bool,
     /// 규칙의 전제가 참이었던 적이 있는가
     pub seen: Vec<bool>,
+    /// 지켜보는 중이면 일어난 일을 적는다. 도는 코드와 상태는 지켜보지 않을 때와 같다
+    pub watch: Option<Vec<Seen>>,
+}
+
+/// 지켜보며 적은 일 하나
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub what: What,
+    /// 그 일을 한 문장. 안쪽 호출부터 (Code::lines 의 번호)
+    pub lines: Vec<u32>,
+    /// 그때 돌고 있던 풀의 원소들. 안쪽부터 (메모리의 자리)
+    pub near: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// 이제부터 이 system 이 돈다
+    Unit(u16),
+    /// 자리, 전, 뒤. 같은 값을 다시 쓴 것은 적지 않는다
+    Set(u32, i64, i64),
+    Spawn(u32),
+    /// 사라진 원소의 마지막 값들
+    Kill(u32, Vec<i64>),
+    /// 자리가 없어 만들지 못함
+    Full(u16),
+    Clear(u16),
+    Sound(u16),
+    Music(Option<u16>),
+    Draw(Draw, [i64; 5], String),
 }
 
 type Res<T> = Result<T, Violation>;
@@ -43,7 +73,7 @@ impl<'c> Vm<'c> {
     pub fn new(c: &'c Code, seed: i64, checked: bool) -> Vm<'c> {
         let mut mem = c.init.clone();
         mem[RNG] = seed;
-        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], music: None, text: String::new(), checked, seen: vec![false; c.rules.len()] }
+        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], music: None, text: String::new(), checked, seen: vec![false; c.rules.len()], watch: None }
     }
 
     /// 꺼도 남는 값들
@@ -78,6 +108,9 @@ impl<'c> Vm<'c> {
             if self.checked {
                 self.old.copy_from_slice(&self.mem);
             }
+            if let Some(w) = &mut self.watch {
+                w.push(Seen { what: What::Unit(n as u16), lines: vec![], near: vec![] });
+            }
             let (name, loc) = &self.c.system_names[n];
             self.unit(self.c.systems[n], name)?;
             if self.checked {
@@ -105,13 +138,7 @@ impl<'c> Vm<'c> {
                 continue;
             }
             if self.run(self.c.rules[r], None)? == 0 {
-                return Err(Violation {
-                    code: code.clone(),
-                    loc,
-                    what: format!("규칙 `{name}` 이(가) 깨짐"),
-                    unit: unit.into(),
-                    rule: Some(name.clone()),
-                });
+                return Err(Violation { code: code.clone(), loc, what: format!("규칙 `{name}` 이(가) 깨짐"), unit: unit.into(), rule: Some(name.clone()) });
             }
             if !self.seen[r] {
                 self.seen[r] = match self.c.premises[r] {
@@ -132,7 +159,17 @@ impl<'c> Vm<'c> {
         self.run(f, None)
     }
 
-    fn run(&mut self, f: usize, mut canvas: Option<&mut Canvas>) -> Res<i64> {
+    fn run(&mut self, f: usize, canvas: Option<&mut Canvas>) -> Res<i64> {
+        // 한 실행기에서 두 벌을 만든다. 지켜보지 않을 때는 그 값을 치르지 않는다
+        if self.watch.is_some() {
+            self.go::<true>(f, canvas)
+        } else {
+            self.go::<false>(f, canvas)
+        }
+    }
+
+    #[allow(clippy::redundant_closure_call)]
+    fn go<const WATCH: bool>(&mut self, f: usize, mut canvas: Option<&mut Canvas>) -> Res<i64> {
         let c = self.c;
         let mut pc = c.funcs[f].at as usize;
         let mut fp = 0usize;
@@ -151,6 +188,14 @@ impl<'c> Vm<'c> {
                 let f: fn(i64, i64) -> i64 = $f;
                 r!($d) = f(r!($a), r!($b));
             }};
+        }
+        macro_rules! seen {
+            ($what:expr) => {
+                if WATCH {
+                    let what = $what;
+                    self.note(what, pc, fp, &stack);
+                }
+            };
         }
         loop {
             let op = c.ops[pc];
@@ -174,11 +219,15 @@ impl<'c> Vm<'c> {
                 I::Not(d, a) => r!(d) = (r!(a) == 0) as i64,
                 I::Load(d, a) => r!(d) = self.mem[a as usize],
                 I::LoadOld(d, a) => r!(d) = self.old[a as usize],
-                I::Store(a, s) => self.mem[a as usize] = r!(s),
+                I::Store(a, s) => {
+                    seen!(What::Set(a, self.mem[a as usize], r!(s)));
+                    self.mem[a as usize] = r!(s);
+                }
                 I::LoadAt(d, b, i) => r!(d) = self.mem[b as usize + r!(i) as usize],
                 I::OldAt(d, b, i) => r!(d) = self.old[b as usize + r!(i) as usize],
                 I::StoreAt(b, i, s) => {
                     let at = b as usize + r!(i) as usize;
+                    seen!(What::Set(at as u32, self.mem[at], r!(s)));
                     self.mem[at] = r!(s);
                 }
                 I::RomAt(d, b, i) => r!(d) = c.rom[b as usize + r!(i) as usize],
@@ -186,6 +235,8 @@ impl<'c> Vm<'c> {
                 I::OldF(d, e, o) => r!(d) = self.old[r!(e) as usize + o as usize],
                 I::StoreF(e, o, s) => {
                     let at = r!(e) as usize + o as usize;
+                    // 0번 칸은 살아 있다는 표시이고, 거기 쓰는 문장은 kill 뿐이다
+                    seen!(if o == 0 { self.last_words(at) } else { What::Set(at as u32, self.mem[at], r!(s)) });
                     self.mem[at] = r!(s);
                 }
                 I::Jmp(t) => pc = t as usize,
@@ -224,13 +275,24 @@ impl<'c> Vm<'c> {
                             }
                         }
                     }
+                    seen!(if r!(d) < 0 { What::Full(q) } else { What::Spawn(r!(d) as u32) });
                 }
                 I::Clear(q) => {
                     let p = &c.pools[q as usize];
+                    for i in 0..if WATCH { p.cap } else { 0 } {
+                        let at = (p.base + i * p.stride) as usize;
+                        if self.mem[at] != 0 {
+                            seen!(self.last_words(at));
+                        }
+                    }
+                    seen!(What::Clear(q));
                     self.mem[p.count as usize..(p.base + p.cap * p.stride) as usize].fill(0);
                 }
                 I::Fill(b, n, s) => {
                     let v = r!(s);
+                    if WATCH {
+                        (b..b + n).for_each(|at| seen!(What::Set(at, self.mem[at as usize], v)));
+                    }
                     self.mem[b as usize..(b + n) as usize].fill(v);
                 }
                 I::Call(f, base) => {
@@ -246,8 +308,17 @@ impl<'c> Vm<'c> {
                     Some((p, f)) => (pc, fp) = (p, f),
                     None => return Ok(self.regs[0]),
                 },
-                I::Play(s) => self.sounds.push(s),
-                I::Music(s) => self.music = (s != u16::MAX).then_some(s),
+                I::Play(s) => {
+                    seen!(What::Sound(s));
+                    self.sounds.push(s);
+                }
+                I::Music(s) => {
+                    let next = (s != u16::MAX).then_some(s);
+                    if next != self.music {
+                        seen!(What::Music(next));
+                    }
+                    self.music = next;
+                }
                 I::TextLit(s) => self.text.push_str(&c.strings[s as usize]),
                 I::TextNum(a) => {
                     use std::fmt::Write;
@@ -257,6 +328,7 @@ impl<'c> Vm<'c> {
                     if let Some(cv) = canvas.as_deref_mut() {
                         let mut a = [0i64; 5];
                         a.iter_mut().enumerate().for_each(|(i, x)| *x = self.regs.get(fp + base as usize + i).copied().unwrap_or(0));
+                        seen!(What::Draw(d, a, self.text.clone()));
                         cv.command(d, &a, &self.text, &c.sprites);
                     }
                     self.text.clear();
@@ -275,6 +347,35 @@ impl<'c> Vm<'c> {
                 }
             }
         }
+    }
+
+    fn last_words(&self, at: usize) -> What {
+        let p = self.c.pools.iter().find(|p| (p.base..p.base + p.cap * p.stride).contains(&(at as u32)));
+        What::Kill(at as u32, p.map_or(vec![], |p| self.mem[at + 1..at + p.stride as usize].to_vec()))
+    }
+
+    /// 지켜보는 중에 일어난 일을 적는다. 어느 문장인지와, 그 문장을 싸고 있는 반복이 무엇을 가리키는지도
+    #[cold]
+    fn note(&mut self, what: What, pc: usize, fp: usize, stack: &[(usize, usize)]) {
+        if matches!(what, What::Set(_, a, b) if a == b) {
+            return;
+        }
+        let (mut lines, mut near) = (vec![], vec![]);
+        for (pc, fp) in std::iter::once(&(pc, fp)).chain(stack.iter().rev()) {
+            let i = self.c.lines.partition_point(|l| (l.at as usize) < *pc);
+            let Some(mut i) = i.checked_sub(1) else { continue };
+            lines.push(i as u32);
+            loop {
+                if let Wrap::Each(slot) = self.c.lines[i].kind {
+                    near.push(self.regs[fp + slot as usize] as u32);
+                }
+                match self.c.lines[i].up {
+                    Some(up) => i = up as usize,
+                    None => break,
+                }
+            }
+        }
+        self.watch.as_mut().unwrap().push(Seen { what, lines, near });
     }
 
     fn broken(&self, s: u32, stack: &[(usize, usize)]) -> Violation {

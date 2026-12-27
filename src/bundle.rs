@@ -1,6 +1,7 @@
 //! 배포판: 실행기 뒤에 바이트코드를 붙인 파일 하나.
 
 use crate::code::{compile, Code};
+use crate::fence;
 use crate::project::{self, Level, Project, Verdict};
 use std::path::Path;
 
@@ -35,7 +36,9 @@ pub fn pack(mut exe: Vec<u8>, code: &Code) -> Vec<u8> {
 /// `runner` 는 게임을 붙일 실행기(moru.exe)다.
 pub fn build(p: &Project, runner: &Path, to: &Path) -> Result<Verdict, (Verdict, String)> {
     let v = project::verify(p, Level::Full);
-    v.save(p);
+    if let Err(e) = v.save(p) {
+        return Err((v, format!("검수 결과를 남기지 못함: {e}")));
+    }
     if !v.ok() {
         return Err((v, "검수를 통과하지 않은 게임은 배포판을 만들지 않습니다.".into()));
     }
@@ -43,7 +46,7 @@ pub fn build(p: &Project, runner: &Path, to: &Path) -> Result<Verdict, (Verdict,
         let m = format!("명세가 {} 상태입니다. 사람이 `moru contract` 로 확인하고 `moru accept` 를 실행해야 합니다.", v.locked);
         return Err((v, m));
     }
-    let made = std::fs::read(runner).and_then(|exe| std::fs::write(to, pack(exe, &compile(&p.p, false))));
+    let made = std::fs::read(runner).and_then(|exe| fence::replace(to, &pack(exe, &compile(&p.p, false))));
     match made {
         Ok(()) => Ok(v),
         Err(e) => Err((v, format!("{}: {e}", to.display()))),

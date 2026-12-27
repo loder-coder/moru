@@ -1,9 +1,9 @@
 //! `moru art`: 만들어 온 그림을 게임에 쓸 수 있는 도트로 고쳐 art/ 에 넣고, 출처를 art/assets.json 에 남긴다.
 
-use crate::snap::{self, Img, Options, Snapped};
+use crate::fence::{self, Fence};
 use crate::picture;
+use crate::snap::{self, Img, Options, Snapped};
 use serde_json::{json, Map, Value};
-use std::path::Path;
 
 pub const LIST: &str = "assets.json";
 
@@ -40,22 +40,30 @@ pub fn options(get: &dyn Fn(&str) -> Option<String>) -> Result<(Options, Option<
     Ok((o, get("size").map(size).transpose()?))
 }
 
-pub fn list(dir: &Path) -> Result<Map<String, Value>, String> {
-    match std::fs::read_to_string(dir.join(LIST)) {
-        Err(_) => Ok(Map::new()),
-        Ok(s) => serde_json::from_str(&s).map_err(|e| format!("art/{LIST} 를 읽을 수 없음: {e}")),
+/// 출처 기록. 아직 없으면 비었고, 있는데 읽을 수 없으면 오류다 (새로 써서 지워 버리지 않는다)
+pub fn list(f: &Fence) -> Result<Map<String, Value>, String> {
+    if !f.list("art", ".json")?.iter().any(|n| n == LIST) {
+        return Ok(Map::new());
     }
+    let s = f.text(&format!("art/{LIST}"), 16 << 20)?;
+    serde_json::from_str(&s).map_err(|e| format!("art/{LIST} 를 읽을 수 없음: {e}"))
 }
 
 /// 그림을 고쳐 넣는다. 이미 있는 이름이면 replace 일 때만 바꾸고 version 을 올린다.
-pub fn import(dir: &Path, bytes: &[u8], o: &Options, i: &Import) -> Result<(Img, Snapped), String> {
-    if i.name.is_empty() || i.name.contains(['/', '\\', ':']) || i.name.starts_with('.') {
-        return Err(format!("`{}`: 폴더 없이 이름만 적는다", i.name));
+pub fn import(f: &Fence, bytes: &[u8], o: &Options, i: &Import) -> Result<(Img, Snapped), String> {
+    let stem = fence::name(i.name.strip_suffix(".png").unwrap_or(i.name))?;
+    if stem.starts_with('.') {
+        return Err(format!("`{stem}`: 점으로 시작하지 않는 이름을 쓴다"));
     }
-    let file = format!("{}.png", i.name.strip_suffix(".png").unwrap_or(i.name));
-    let mut all = list(dir)?;
+    let file = format!("{stem}.png");
+    let mut all = list(f)?;
     let old = all.get(&file).and_then(|v| v["version"].as_u64()).unwrap_or(0);
-    if dir.join(&file).exists() && !i.replace {
+    // Windows 는 대소문자가 달라도 같은 파일로 본다
+    let same = f.list("art", ".png")?.into_iter().find(|n| n.to_lowercase() == file.to_lowercase());
+    if let Some(n) = same.as_ref().filter(|n| **n != file) {
+        return Err(format!("art/{n} 와(과) 대소문자만 다른 이름"));
+    }
+    if same.is_some() && !i.replace {
         return Err(format!("art/{file} 이(가) 이미 있음. 바꾸려면 --replace"));
     }
     let r = snap::snap(&picture::read(bytes, 4096)?, o)?;
@@ -67,31 +75,32 @@ pub fn import(dir: &Path, bytes: &[u8], o: &Options, i: &Import) -> Result<(Img,
         return Err(format!("결과가 {}x{} 로 너무 큼 (1024 이하). 도트 그림이 아니면 --cell 로 칸 크기를 정한다", img.w, img.h));
     }
     let hex = |c: &[u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-    all.insert(file.clone(), json!({
-        "version": old + 1,
-        "size": [img.w, img.h],
-        "palette": r.palette.iter().map(hex).collect::<Vec<_>>(),
-        "from": i.from,
-        "source": i.source,
-        "license": i.license,
-        "import": { "cell": (r.cell * 100.0).round() / 100.0, "fit": (r.fit * 1000.0).round() / 1000.0, "background": r.key.as_ref().map(hex) },
-    }));
-    std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(&file), picture::write(&img))).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(LIST), serde_json::to_string_pretty(&all).unwrap() + "\n").map_err(|e| e.to_string())?;
+    all.insert(
+        file.clone(),
+        json!({
+            "version": old + 1,
+            "size": [img.w, img.h],
+            "palette": r.palette.iter().map(hex).collect::<Vec<_>>(),
+            "from": i.from,
+            "source": i.source,
+            "license": i.license,
+            "import": { "cell": (r.cell * 100.0).round() / 100.0, "fit": (r.fit * 1000.0).round() / 1000.0, "background": r.key.as_ref().map(hex) },
+        }),
+    );
+    f.write(&format!("art/{file}"), &picture::write(&img))?;
+    f.write(&format!("art/{LIST}"), (serde_json::to_string_pretty(&all).unwrap() + "\n").as_bytes())?;
     Ok((img, r))
 }
 
 /// art/ 의 그림마다 한 줄: 크기, 색의 수, 손볼 곳
-pub fn check(dir: &Path) -> Result<Vec<(String, String, Vec<String>)>, String> {
-    let all = list(dir)?;
-    let mut names: Vec<String> = std::fs::read_dir(dir).map(|d| d.filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned())).collect()).unwrap_or_default();
-    names.retain(|n| n.to_lowercase().ends_with(".png"));
-    names.sort();
+pub fn check(f: &Fence) -> Result<Vec<(String, String, Vec<String>)>, String> {
+    let all = list(f)?;
+    let names = f.list("art", ".png")?;
     let gone = all.keys().filter(|k| !names.contains(k)).map(|k| (k.clone(), "파일 없음".into(), vec![format!("art/{LIST} 에만 있음")]));
     let mut out: Vec<_> = gone.collect();
     for n in &names {
         let mut bad = vec![];
-        let shown = match std::fs::read(dir.join(n)).map_err(|e| e.to_string()).and_then(|b| picture::read(&b, 1024)) {
+        let shown = match f.read(&format!("art/{n}"), picture::MOST).and_then(|b| picture::read(&b, 1024)) {
             Err(e) => {
                 bad.push(e);
                 "읽을 수 없음".into()
@@ -132,26 +141,28 @@ mod tests {
     fn imported_pictures_work_in_a_game_and_keep_their_origin() {
         let dir = std::env::temp_dir().join(format!("moru-art-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = Fence::new(&dir).unwrap();
         let raw = picture::write(&blur_up(&monster(5, 24), 11.3, 6, [0, 200, 0], 2));
         let mut i = Import { name: "slime", from: "raw.png", source: Some("직접 그림"), license: None, size: Some((32, 32)), replace: false };
-        let (img, _) = import(&dir, &raw, &auto(8), &i).unwrap();
+        let (img, _) = import(&f, &raw, &auto(8), &i).unwrap();
         assert_eq!((img.w, img.h), (32, 32));
         // 엔진이 읽는 그림이 저장한 그림과 같다
-        let art = picture::folder(&dir);
+        let art = picture::folder(&f).unwrap();
         let (w, h, px) = art["slime.png"].as_ref().unwrap();
         assert_eq!((*w, *h, px.iter().filter(|p| **p != u32::MAX).count()), (32, 32, img.px.iter().filter(|p| p[3] != 0).count()));
         // 있는 그림은 모르는 새 바뀌지 않고, 바꾸면 판이 오른다
-        assert!(import(&dir, &raw, &auto(8), &i).is_err());
-        assert_eq!(check(&dir).unwrap()[0].2, ["라이선스를 적지 않음"]);
+        assert!(import(&f, &raw, &auto(8), &i).is_err());
+        assert_eq!(check(&f).unwrap()[0].2, ["라이선스를 적지 않음"]);
         (i.replace, i.license) = (true, Some("CC0-1.0"));
-        import(&dir, &raw, &auto(8), &i).unwrap();
-        let all = list(&dir).unwrap();
+        import(&f, &raw, &auto(8), &i).unwrap();
+        let all = list(&f).unwrap();
         assert_eq!((all["slime.png"]["version"].as_u64(), all["slime.png"]["license"].as_str()), (Some(2), Some("CC0-1.0")));
-        std::fs::write(dir.join("other.png"), &raw).unwrap();
-        let c = check(&dir).unwrap();
+        std::fs::write(dir.join("art/other.png"), &raw).unwrap();
+        let c = check(&f).unwrap();
         assert!(c[0].0 == "other.png" && c[0].2.len() == 2 && c[1].2.is_empty(), "{c:?}");
         for bad in ["../x", "a/b", "", "c:x"] {
-            assert!(import(&dir, &raw, &auto(8), &Import { name: bad, ..i }).is_err());
+            assert!(import(&f, &raw, &auto(8), &Import { name: bad, ..i }).is_err());
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

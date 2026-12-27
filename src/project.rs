@@ -2,6 +2,7 @@
 
 use crate::code::{compile, Code};
 use crate::diag::{Diag, Loc, Sources};
+use crate::fence::Fence;
 use crate::ir::*;
 use crate::sim::{self, Trace};
 use crate::vc::{self, Obl, Status};
@@ -17,28 +18,34 @@ pub struct Project {
     pub art: crate::check::Art,
 }
 
-fn files(dir: &Path) -> Result<Vec<(String, String, bool)>, String> {
+/// 소스 파일 하나의 크기
+const SOURCE: u64 = 4 << 20;
+
+fn files(f: &Fence) -> Result<Vec<(String, String, bool)>, String> {
     let mut v = vec![];
     for (sub, spec) in [("src", false), ("spec", true)] {
-        let mut names: Vec<PathBuf> = match std::fs::read_dir(dir.join(sub)) {
-            Ok(d) => d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "moru")).collect(),
-            Err(_) if spec => vec![],
-            Err(e) => return Err(format!("{}: {e}\nmoru 프로젝트가 아닙니다. `moru new 이름` 으로 만드세요.", dir.join(sub).display())),
-        };
-        names.sort();
-        for f in names {
-            let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-            v.push((format!("{sub}/{}", f.file_name().unwrap().to_string_lossy()), text, spec));
+        for n in f.list(sub, ".moru")? {
+            let name = format!("{sub}/{n}");
+            let text = f.text(&name, SOURCE)?;
+            v.push((name, text, spec));
         }
     }
     Ok(v)
 }
 
 pub fn open(dir: &Path) -> Result<Result<Project, Vec<Diag>>, String> {
-    let art = crate::picture::folder(&dir.join("art"));
-    let (src, p) = crate::check::load(&files(dir)?, &art);
+    let src = dir.join("src");
+    if let Err(e) = std::fs::read_dir(&src) {
+        return Err(format!("{}: {e}\nmoru 프로젝트가 아닙니다. `moru new 이름` 으로 만드세요.", src.display()));
+    }
+    let f = Fence::new(dir)?;
+    let art = crate::picture::folder(&f)?;
+    let (src, p) = crate::check::load(&files(&f)?, &art);
     Ok(p.map(|p| Project { dir: dir.into(), src, p, art }))
 }
+
+/// 입력 기록 하나의 크기
+const TRACE: u64 = 64 << 20;
 
 // ── 명세 잠금 ──
 
@@ -69,7 +76,7 @@ impl Project {
     }
 
     pub fn lock(&self) -> Lock {
-        let Ok(s) = std::fs::read_to_string(self.dir.join("spec.lock")) else { return Lock::None };
+        let Ok(s) = Fence::new(&self.dir).and_then(|f| f.text("spec.lock", SOURCE)) else { return Lock::None };
         let old: BTreeMap<String, String> = serde_json::from_str(&s).unwrap_or_default();
         let new = self.contract();
         let mut d = vec![];
@@ -81,24 +88,26 @@ impl Project {
             }
         }
         d.extend(old.iter().filter(|o| !new.contains_key(o.0)).map(|(k, v)| format!("삭제 {k}: {v}")));
-        if d.is_empty() { Lock::Same } else { Lock::Changed(d) }
+        if d.is_empty() {
+            Lock::Same
+        } else {
+            Lock::Changed(d)
+        }
     }
 
     pub fn accept(&self) -> Result<(), String> {
         let s = serde_json::to_string_pretty(&self.contract()).unwrap();
-        std::fs::write(self.dir.join("spec.lock"), s + "\n").map_err(|e| e.to_string())
+        Fence::new(&self.dir)?.write("spec.lock", (s + "\n").as_bytes())
     }
 
     pub fn trace(&self, goal: &str) -> Option<Trace> {
-        let s = std::fs::read_to_string(self.dir.join("proof").join(format!("{goal}.trace"))).ok()?;
+        let s = Fence::new(&self.dir).ok()?.text(&format!("proof/{goal}.trace"), TRACE).ok()?;
         let (seed, rest) = s.split_once('\n')?;
         Trace::parse(seed.strip_prefix("seed ")?.trim().parse().ok()?, rest.trim()).ok()
     }
 
-    pub fn save_trace(&self, goal: &str, t: &Trace) -> std::io::Result<()> {
-        let to = self.dir.join("proof").join(format!("{goal}.trace"));
-        std::fs::create_dir_all(to.parent().unwrap())?;
-        std::fs::write(to, format!("seed {}\n{}\n", t.seed, t.show()))
+    pub fn save_trace(&self, goal: &str, t: &Trace) -> Result<(), String> {
+        Fence::new(&self.dir)?.write(&format!("proof/{goal}.trace"), format!("seed {}\n{}\n", t.seed, t.show()).as_bytes())
     }
 
     /// 모든 assume: 증명 없이 믿는 것
@@ -346,10 +355,13 @@ impl Verdict {
         let good = self.scenarios.iter().filter(|x| x.1).count();
         line("실행", format!("시나리오 {good}/{}, 퍼징 {}틱", self.scenarios.len(), self.fuzz_ticks));
         for (n, at, old) in &self.goals {
-            line("목표", match at {
-                Some(t) => format!("{n}: {t}틱에 도달{}", if *old { " (저장된 증거 재확인)" } else { "" }),
-                None => format!("{n}: 도달 못 함"),
-            });
+            line(
+                "목표",
+                match at {
+                    Some(t) => format!("{n}: {t}틱에 도달{}", if *old { " (저장된 증거 재확인)" } else { "" }),
+                    None => format!("{n}: 도달 못 함"),
+                },
+            );
         }
         line("속도", format!("틱당 최악 {} 명령", self.worst));
         for (id, by, st) in &self.intents {
@@ -403,11 +415,10 @@ impl Verdict {
         s
     }
 
-    pub fn save(&self, pr: &Project) {
-        let d = pr.dir.join("proof");
-        let _ = std::fs::create_dir_all(&d);
-        let _ = std::fs::write(d.join("verdict.json"), serde_json::to_string_pretty(&self.json(&pr.p)).unwrap() + "\n");
-        let _ = std::fs::write(d.join("REPORT.md"), self.report(&pr.p));
+    pub fn save(&self, pr: &Project) -> Result<(), String> {
+        let f = Fence::new(&pr.dir)?;
+        f.write("proof/verdict.json", (serde_json::to_string_pretty(&self.json(&pr.p)).unwrap() + "\n").as_bytes())?;
+        f.write("proof/REPORT.md", self.report(&pr.p).as_bytes())
     }
 }
 

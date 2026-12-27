@@ -168,7 +168,11 @@ fn and(fs: Vec<F>) -> F {
             f => v.push(f),
         }
     }
-    if v.len() == 1 { v.pop().unwrap() } else { F::And(v) }
+    if v.len() == 1 {
+        v.pop().unwrap()
+    } else {
+        F::And(v)
+    }
 }
 fn or(fs: Vec<F>) -> F {
     let mut v = vec![];
@@ -179,7 +183,11 @@ fn or(fs: Vec<F>) -> F {
             f => v.push(f),
         }
     }
-    if v.len() == 1 { v.pop().unwrap() } else { F::Or(v) }
+    if v.len() == 1 {
+        v.pop().unwrap()
+    } else {
+        F::Or(v)
+    }
 }
 fn not(f: &F) -> F {
     match f {
@@ -492,13 +500,7 @@ impl<'a> Vc<'a> {
     }
     fn world_at(&mut self, g: G) -> W {
         self.old = g.clone();
-        W {
-            snap: vec![g.clone(); self.each.len()],
-            g,
-            cells: vec![Cells::default(); self.p.arrays.len()],
-            frames: vec![],
-            facts: vec![],
-        }
+        W { snap: vec![g.clone(); self.each.len()], g, cells: vec![Cells::default(); self.p.arrays.len()], frames: vec![], facts: vec![] }
     }
     fn enter(&mut self, w: &mut W, locals: &'a [Local]) {
         w.frames.push(vec![Slot::None; locals.len()]);
@@ -565,7 +567,11 @@ impl<'a> Vc<'a> {
             let began = Instant::now();
             let got = solver::refute(&hyps, [300, 2000, 20_000, 20_000][round], &mut work);
             if std::env::var("MORU_SLOW").is_ok() && began.elapsed().as_millis() > 200 {
-                let r = match &got { Outcome::Proved(_) => "증명", Outcome::Counter(_) => "반례", Outcome::Unknown(w) => w };
+                let r = match &got {
+                    Outcome::Proved(_) => "증명",
+                    Outcome::Counter(_) => "반례",
+                    Outcome::Unknown(w) => w,
+                };
                 eprintln!("{:?} 계산량 {} {} dry={} round={round} tables={tables} hyps={} {r}", began.elapsed(), WORK - work, self.unit, self.dry, hyps.len());
             }
             match got {
@@ -649,15 +655,7 @@ impl<'a> Vc<'a> {
             let ok = matches!(status, Status::Proved { .. });
             let unit = if self.via.is_empty() { self.unit.clone() } else { format!("{} → {}", self.unit, self.via.join(" → ")) };
             let counterexample = model.map(|(m, near)| self.explain(w, &m, &near));
-            self.out.push(Obl {
-                code,
-                loc,
-                what: what(),
-                unit,
-                rule: rule.map(|r| self.p.rules[r].name.clone()),
-                status,
-                counterexample,
-            });
+            self.out.push(Obl { code, loc, what: what(), unit, rule: rule.map(|r| self.p.rules[r].name.clone()), status, counterexample });
             if !ok && self.stop {
                 self.halted = true;
             }
@@ -819,12 +817,7 @@ impl<'a> Vc<'a> {
         let v = self.fresh(lo, hi);
         // 곱을 감싸는 네 평면: (a-al)(b-bl) >= 0 등
         let plane = |x: i128, y: i128| add(&add(&scale(a, y), b, x), &con(x * y), -1); // y·a + x·b - x·y
-        let fs = and(vec![
-            leq(&plane(al, bl), &v),
-            leq(&plane(ah, bh), &v),
-            leq(&v, &plane(al, bh)),
-            leq(&v, &plane(ah, bl)),
-        ]);
+        let fs = and(vec![leq(&plane(al, bl), &v), leq(&plane(ah, bh), &v), leq(&v, &plane(al, bh)), leq(&v, &plane(ah, bl))]);
         self.define(&v, fs);
         self.products.insert(key, v.clone());
         v
@@ -891,11 +884,7 @@ impl<'a> Vc<'a> {
             return if max { b } else { a };
         }
         let v = if max { self.fresh(ra.0.max(rb.0), ra.1.max(rb.1)) } else { self.fresh(ra.0.min(rb.0), ra.1.min(rb.1)) };
-        let f = if max {
-            and(vec![leq(&a, &v), leq(&b, &v), or(vec![leq(&v, &a), leq(&v, &b)])])
-        } else {
-            and(vec![leq(&v, &a), leq(&v, &b), or(vec![leq(&a, &v), leq(&b, &v)])])
-        };
+        let f = if max { and(vec![leq(&a, &v), leq(&b, &v), or(vec![leq(&v, &a), leq(&v, &b)])]) } else { and(vec![leq(&v, &a), leq(&v, &b), or(vec![leq(&a, &v), leq(&b, &v)])]) };
         self.define(&v, f);
         v
     }
@@ -963,7 +952,11 @@ impl<'a> Vc<'a> {
                     self.reads.push((*a, i, con(0), v.clone()));
                     return v;
                 }
-                if self.in_old { self.old_cell(*a, &i) } else { self.cell(w, *a, &i) }
+                if self.in_old {
+                    self.old_cell(*a, &i)
+                } else {
+                    self.cell(w, *a, &i)
+                }
             }
             K::Map(m, x, y) => {
                 let (x, y) = (self.int(w, x), self.int(w, y));
@@ -979,8 +972,7 @@ impl<'a> Vc<'a> {
                 if let Some(r) = self.reads.iter().find(|r| r.0 == key && r.1 == x && r.2 == y) {
                     return r.3.clone();
                 }
-                let cells: Vec<i64> = d.cells.iter().map(|c| *c as i64).collect();
-                let v = V::I(self.table(&x, &y, d.w as usize, &cells));
+                let v = V::I(self.table(&x, &y, d.w as usize, &d.cells));
                 self.reads.push((key, x, y, v.clone()));
                 v
             }
@@ -1103,10 +1095,7 @@ impl<'a> Vc<'a> {
                             return V::I(add(&a, &q, -b.c));
                         }
                         let r = self.fresh(0, (self.range(&b).1 - 1).max(0));
-                        let f = and(vec![
-                            or(vec![lt(&b, &con(1)), lt(&r, &b)]),
-                            or(vec![lt(&a, &con(0)), leq(&r, &a)]),
-                        ]);
+                        let f = and(vec![or(vec![lt(&b, &con(1)), lt(&r, &b)]), or(vec![lt(&a, &con(0)), leq(&r, &a)])]);
                         self.define(&r, f);
                         V::I(r)
                     }
@@ -1129,8 +1118,7 @@ impl<'a> Vc<'a> {
             K::Call(f, args) => {
                 let d = &self.p.fns[*f];
                 let vals: Vec<V> = args.iter().map(|a| self.ev(w, a)).collect();
-                let vals: Vec<V> =
-                    vals.into_iter().zip(&d.params).map(|(v, p)| self.fit(w, v, &p.1, loc, &format!("{}({})", d.name, p.0))).collect();
+                let vals: Vec<V> = vals.into_iter().zip(&d.params).map(|(v, p)| self.fit(w, v, &p.1, loc, &format!("{}({})", d.name, p.0))).collect();
                 self.enter(w, &d.locals);
                 for (i, v) in vals.into_iter().enumerate() {
                     w.frames.last_mut().unwrap()[i] = Slot::V(v);
@@ -1491,24 +1479,27 @@ impl<'a> Vc<'a> {
             let (lo, hi) = (self.sums[k].lo, self.sums[k].hi);
             let up = a == b || self.holds(&t, &leq(&a, &b));
             let down = a == b || self.holds(&t, &leq(&b, &a));
-            next.push((k, if up && down {
-                old
-            } else if r.0 == r.1 {
-                scale(&size, r.0)
-            } else if self.holds(&t, &leq(&con(hi), &b)) {
-                scale(&size, hi)
-            } else if self.holds(&t, &leq(&b, &con(lo))) {
-                scale(&size, lo)
-            } else {
-                let x = self.any_sum(w, k);
-                if up {
-                    w.facts.push(leq(&old, &x));
-                }
-                if down {
-                    w.facts.push(leq(&x, &old));
-                }
-                x
-            }));
+            next.push((
+                k,
+                if up && down {
+                    old
+                } else if r.0 == r.1 {
+                    scale(&size, r.0)
+                } else if self.holds(&t, &leq(&con(hi), &b)) {
+                    scale(&size, hi)
+                } else if self.holds(&t, &leq(&b, &con(lo))) {
+                    scale(&size, lo)
+                } else {
+                    let x = self.any_sum(w, k);
+                    if up {
+                        w.facts.push(leq(&old, &x));
+                    }
+                    if down {
+                        w.facts.push(leq(&x, &old));
+                    }
+                    x
+                },
+            ));
         }
         w.g.st[i] = v;
         let ks: Vec<usize> = next.iter().map(|x| x.0).collect();
@@ -1555,12 +1546,7 @@ impl<'a> Vc<'a> {
     /// 풀에서 살아 있는 임의의 원소. each 규칙을 만족한다.
     fn element(&mut self, w: &mut W, pool: usize) -> El {
         let d = &self.p.pools[pool];
-        let el = El {
-            pool,
-            id: self.fresh(0, d.cap as i128 - 1),
-            alive: yes(),
-            f: d.fields.iter().map(|f| self.typed(&f.1)).collect(),
-        };
+        let el = El { pool, id: self.fresh(0, d.cap as i128 - 1), alive: yes(), f: d.fields.iter().map(|f| self.typed(&f.1)).collect() };
         for j in 0..self.each.len() {
             let r = self.each[j];
             if self.p.rules[r].kind == RuleKind::Each(pool) {
@@ -1604,9 +1590,7 @@ impl<'a> Vc<'a> {
             let RuleKind::Each(pool) = self.p.rules[r].kind else { unreachable!() };
             let (rs, sums) = self.reads(&self.p.rules[r].e);
             let old = &w.snap[j];
-            let moved = rs.states.iter().any(|i| old.st[*i] != w.g.st[*i])
-                || rs.cnts.iter().any(|i| old.cnt[*i] != w.g.cnt[*i])
-                || sums.iter().any(|i| old.sum[*i] != w.g.sum[*i]);
+            let moved = rs.states.iter().any(|i| old.st[*i] != w.g.st[*i]) || rs.cnts.iter().any(|i| old.cnt[*i] != w.g.cnt[*i]) || sums.iter().any(|i| old.sum[*i] != w.g.sum[*i]);
             if moved && self.dry == 0 {
                 let mut t = w.clone();
                 let el = self.element(&mut t, pool);
@@ -1746,12 +1730,7 @@ impl<'a> Vc<'a> {
             S::Spawn(pool, vals, els) => {
                 let d = &self.p.pools[*pool];
                 let vs: Vec<V> = vals.iter().map(|e| self.ev(w, e)).collect();
-                let vs: Vec<V> = vs
-                    .into_iter()
-                    .zip(&d.fields)
-                    .zip(vals)
-                    .map(|((v, f), e)| self.fit(w, v, &f.1, e.loc, &format!("{}.{}", d.name, f.0)))
-                    .collect();
+                let vs: Vec<V> = vs.into_iter().zip(&d.fields).zip(vals).map(|((v, f), e)| self.fit(w, v, &f.1, e.loc, &format!("{}.{}", d.name, f.0))).collect();
                 let cap = con(d.cap as i128);
                 let room = lt(&w.g.cnt[*pool], &cap);
                 let mut outs = vec![];
@@ -1818,8 +1797,7 @@ impl<'a> Vc<'a> {
             S::Do(a, args) => {
                 let d = &self.p.actions[*a];
                 let vals: Vec<V> = args.iter().map(|a| self.ev(w, a)).collect();
-                let vals: Vec<V> =
-                    vals.into_iter().zip(&d.params).map(|(v, p)| self.fit(w, v, &p.1, loc, &format!("{}({})", d.name, p.0))).collect();
+                let vals: Vec<V> = vals.into_iter().zip(&d.params).map(|(v, p)| self.fit(w, v, &p.1, loc, &format!("{}({})", d.name, p.0))).collect();
                 self.enter(w, &d.body.locals);
                 for (i, v) in vals.into_iter().enumerate() {
                     w.frames.last_mut().unwrap()[i] = Slot::V(v);
@@ -2084,10 +2062,7 @@ impl<'a> Vc<'a> {
         let mut v = vec![];
         for (r, d) in self.p.rules.iter().enumerate() {
             let (rs, sums) = self.reads(&d.e);
-            let hit = !rs.states.is_disjoint(&m.states)
-                || !rs.cnts.is_disjoint(&m.cnts)
-                || !rs.arrays.is_disjoint(&m.arrays)
-                || sums.iter().any(|k| m.moves(&self.sums[*k]));
+            let hit = !rs.states.is_disjoint(&m.states) || !rs.cnts.is_disjoint(&m.cnts) || !rs.arrays.is_disjoint(&m.arrays) || sums.iter().any(|k| m.moves(&self.sums[*k]));
             match d.kind {
                 RuleKind::Always if hit => v.push(Cand::Rule(r)),
                 RuleKind::Step if hit && self.use_step => v.push(Cand::Rule(r)),
@@ -2125,7 +2100,13 @@ impl<'a> Vc<'a> {
 
     fn cand(&mut self, w: &mut W, entry: &W, c: &Cand) -> F {
         let order = |a: &V, b: &V, up: bool| match (a, b) {
-            (V::I(a), V::I(b)) => if up { leq(a, b) } else { leq(b, a) },
+            (V::I(a), V::I(b)) => {
+                if up {
+                    leq(a, b)
+                } else {
+                    leq(b, a)
+                }
+            }
             _ => yes(),
         };
         match c {
@@ -2698,7 +2679,15 @@ mod tests {
                         continue;
                     };
                     for n in vl..=vh {
-                        let at = |q: Var| if q == name { n } else if x.t.first().is_some_and(|t| t.0 == q) { i } else { j };
+                        let at = |q: Var| {
+                            if q == name {
+                                n
+                            } else if x.t.first().is_some_and(|t| t.0 == q) {
+                                i
+                            } else {
+                                j
+                            }
+                        };
                         let ok = vc.vars[name as usize].table.iter().all(|f| eval(f, &at));
                         assert_eq!(ok, n == is, "({i},{j}) 에서 {n}, 실제 {is}");
                     }

@@ -7,6 +7,8 @@ use moru::project::{self, Level};
 use moru::render::Canvas;
 use moru::session::{Session, Setup};
 use moru::sim::Trace;
+use moru::watch::{self, Qa};
+use serde_json::Value;
 use std::path::PathBuf;
 
 const BROWN: u32 = 0x8a5a3c;
@@ -66,6 +68,24 @@ fn verified(name: &str) {
     assert!(v.goals.iter().all(|g| g.2), "{name}: 목표 기록(proof/*.trace)이 저장소에 있어야 한다");
 }
 
+/// 저장된 클리어 기록에서 잰 지표. 장르마다 다른 이름은 그 게임의 qa.json 에만 있다
+fn measured(name: &str, goal: &str) -> (Session, Value) {
+    let mut s = open(name, "");
+    let t = s.pr.trace(goal).unwrap();
+    s.step(&t.inputs().collect::<Vec<_>>(), None, &mut |_, _| {});
+    let v = watch::metrics(&s, None, None, &Qa::read(&dir(name)).unwrap()).unwrap();
+    let e = &v["engine"];
+    assert!(e["goals"][goal]["reached_at"] == s.tick() && v.get("violation").is_none(), "{v}");
+    assert!(v["named"]["pairs"].as_array().unwrap().iter().all(|p| p["missed"] == 0), "{v}");
+    assert!(e["screen"]["changed_but_screen_same"].get("mode").is_none(), "끝나는 순간이 화면에 보여야 한다: {v}");
+    // 멀쩡한 게임의 멀쩡한 플레이에서는 살펴볼 곳이 없다 (맞은 적의 깜빡임도 말하지 않는다)
+    assert_eq!(v["look_here"], serde_json::json!([]), "{name}");
+    // 방향키만 눌렀으면 그 틱에 반응한다. A 는 뛰는 중이면 듣지 않는 것이 맞다
+    let ways = e["keys"].as_object().unwrap().iter().filter(|k| k.0 != "A").filter_map(|k| k.1["not_at_once"].as_array());
+    assert!(ways.flatten().filter(|x| x["held_with"].as_array().unwrap().is_empty()).all(|x| x["state_change"] == 1), "{v}");
+    (s, v)
+}
+
 /// 키를 누르고 있는 동안의 주인공 그림들: (그림, 이어진 틱). 화면에서의 자리는 틱마다 다를 수 있다
 fn walk(name: &str, set: &str, keys: &str, n: u32, place: impl Fn(&Session) -> Box4, colors: &[u32]) -> Vec<(Vec<u32>, u32)> {
     let mut s = open(name, set);
@@ -102,6 +122,11 @@ fn num(s: &Session, k: &str) -> i64 {
 #[test]
 fn topdown() {
     verified("topdown");
+    let (_, v) = measured("topdown", "can_win");
+    let n = &v["named"]["names"];
+    // 둘씩 맞아야 사라지는 적 셋: 한 번은 닳고 한 번은 사라진다
+    assert!(n["적을 잡음"]["times"] == 3 && n["적이 맞음"]["times"] == 3 && n["이김"]["times"] == 1 && n["끝남"]["times"] == 0, "{v}");
+    assert_eq!(n["맞음"]["times"].as_i64().unwrap(), 5 - v["engine"]["states"]["hp"]["to"].as_i64().unwrap_or(5));
     let hero_colors = [BROWN, PINK, BLACK, RED, NAVY];
     // 카메라의 약속: 주인공이 가운데, 세계의 끝에서는 멈춘다
     let place = |x: i64, y: i64| (x - (x + 5 - 80).clamp(0, 160), y - 8 - (y - 60).clamp(0, 120), 10, 14);
@@ -131,6 +156,10 @@ fn topdown() {
 #[test]
 fn platformer() {
     verified("platformer");
+    let (s, v) = measured("platformer", "can_clear");
+    let n = &v["named"]["names"];
+    assert!(n["깸"]["times"] == 1 && n["뛴 수"]["times"].as_u64().unwrap() > 0 && n["뛴 수"]["times"] == v["engine"]["sounds"]["jump"], "{v}");
+    assert_eq!(n["떨어짐"]["times"].as_i64().unwrap(), num(&s, "falls"));
     let hero_colors = [BROWN, PINK, BLACK, ORANGE, NAVY];
     let place = |x: i64, y: i64| (x - (x + 5 - 80).clamp(0, 480), y, 10, 14);
     let v = |x: i64| view("platformer", &format!("x={x}, y=20"));
@@ -156,6 +185,8 @@ fn platformer() {
 #[test]
 fn quarter_view() {
     verified("quarter");
+    let (_, v) = measured("quarter", "can_win");
+    assert!(v["named"]["names"]["보석을 주움"]["times"] == 3 && v["engine"]["sounds"]["pick"] == 3 && v["engine"]["pools"]["gems"]["killed"] == 3, "{v}");
     let hero_colors = [YELLOW, PINK, BLACK, VIOLET, NAVY];
     // 월드의 (x, y) 가 화면에서 서는 자리
     let place = |x: i64, y: i64| {
@@ -173,9 +204,11 @@ fn quarter_view() {
     let solid = |cx: i64, cy: i64| level[cy as usize].as_str().unwrap().as_bytes()[cx as usize] == b'#';
     let pillars: Vec<(i64, i64)> = (0..100).map(|i| (i % 10, i / 10)).filter(|c| solid(c.0, c.1)).collect();
     // 기둥 그림의 세로줄 u 는 위쪽 마름모의 꼭대기부터 24점 아래의 바닥까지
-    let covers = |u: i64, v: i64| (0..32).contains(&u) && {
-        let top = (14 - u.min(31 - u) + 1).max(0) / 2;
-        (top..=15 - top + 24).contains(&v)
+    let covers = |u: i64, v: i64| {
+        (0..32).contains(&u) && {
+            let top = (14 - u.min(31 - u) + 1).max(0) / 2;
+            (top..=15 - top + 24).contains(&v)
+        }
     };
     let (mut places, mut part, mut none) = (0, 0, 0);
     for (x, y) in (0..400).map(|i| (i % 20 * 8, i / 20 * 8)).filter(|p| p.0 <= 152 && p.1 <= 152) {

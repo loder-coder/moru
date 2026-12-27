@@ -46,7 +46,11 @@ fn color(s: &str) -> Option<u32> {
     if let Some(c) = COLORS.iter().find(|c| c.0 == s) {
         return Some(c.2);
     }
-    if s.len() == 6 { u32::from_str_radix(s, 16).ok() } else { None }
+    if s.len() == 6 {
+        u32::from_str_radix(s, 16).ok()
+    } else {
+        None
+    }
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -194,8 +198,7 @@ impl Ck<'_> {
             self.err("E011", loc, format!("`{name}` 은(는) 언어가 쓰는 이름"));
         }
         if self.syms.insert(name.to_string(), s).is_some() {
-            self.err("E011", loc, format!("`{name}` 이(가) 두 번 선언됨")).hint =
-                "이름은 종류가 달라도 전체에서 하나뿐이어야 한다".into();
+            self.err("E011", loc, format!("`{name}` 이(가) 두 번 선언됨")).hint = "이름은 종류가 달라도 전체에서 하나뿐이어야 한다".into();
         }
     }
 
@@ -229,8 +232,7 @@ impl Ck<'_> {
         match go(self, e) {
             Some(n) if n.abs() <= 1 << 40 => n,
             _ => {
-                self.err("E012", e.loc, "여기에는 상수식이 필요함").hint =
-                    "정수, 앞에서 선언한 const, len(배열), + - * / % 만 쓸 수 있다".into();
+                self.err("E012", e.loc, "여기에는 상수식이 필요함").hint = "정수, 앞에서 선언한 const, len(배열), + - * / % 만 쓸 수 있다".into();
                 0
             }
         }
@@ -265,8 +267,7 @@ impl Ck<'_> {
                     Ty { kind: Kind::Enum(i), lo: 0, hi: self.p.enums[i].variants.len() as i64 - 1 }
                 }
                 _ => {
-                    self.err("E014", *loc, format!("`{n}` 은(는) 타입이 아님")).hint =
-                        "타입: int[a to b], bool, enum 이름".into();
+                    self.err("E014", *loc, format!("`{n}` 은(는) 타입이 아님")).hint = "타입: int[a to b], bool, enum 이름".into();
                     BAD
                 }
             },
@@ -327,8 +328,7 @@ impl Ck<'_> {
 
     fn bind(&mut self, cx: &mut Cx, name: &str, l: Local, mutable: bool, loc: Loc) -> usize {
         if self.syms.contains_key(name) || cx.scope.iter().any(|s| s.0 == name) {
-            self.err("E011", loc, format!("`{name}` 은(는) 이미 쓰는 이름")).hint =
-                "가리기(shadowing)는 금지다. 다른 이름을 쓴다.".into();
+            self.err("E011", loc, format!("`{name}` 은(는) 이미 쓰는 이름")).hint = "가리기(shadowing)는 금지다. 다른 이름을 쓴다.".into();
         }
         cx.locals.push(l);
         cx.mutable.push(mutable);
@@ -364,8 +364,7 @@ impl Ck<'_> {
             X::Color(c) => match color(c) {
                 Some(c) => (K::Lit(c as i64), Kind::Int),
                 None => {
-                    self.err("E018", loc, format!("모르는 색 #{c}")).hint =
-                        format!("#RRGGBB 또는 {}", COLORS.iter().map(|c| format!("#{}", c.0)).collect::<Vec<_>>().join(" "));
+                    self.err("E018", loc, format!("모르는 색 #{c}")).hint = format!("#RRGGBB 또는 {}", COLORS.iter().map(|c| format!("#{}", c.0)).collect::<Vec<_>>().join(" "));
                     return bad;
                 }
             },
@@ -373,8 +372,7 @@ impl Ck<'_> {
                 if let Some((_, slot)) = cx.scope.iter().rev().find(|s| s.0 == *n) {
                     let l = &cx.locals[*slot];
                     if l.pool.is_some() {
-                        self.err("E016", loc, format!("`{n}` 은(는) 원소라서 값으로 쓸 수 없음")).hint =
-                            format!("{n}.필드, {n}.alive, {n}.id 로 쓴다");
+                        self.err("E016", loc, format!("`{n}` 은(는) 원소라서 값으로 쓸 수 없음")).hint = format!("{n}.필드, {n}.alive, {n}.id 로 쓴다");
                         return bad;
                     }
                     return E { k: K::Local(*slot), kind: l.ty.map_or(Kind::Int, |t| t.kind), loc };
@@ -383,8 +381,7 @@ impl Ck<'_> {
                     Some(Sym::Const(v)) => (K::Lit(*v), Kind::Int),
                     Some(Sym::State(i)) => (K::State(*i), self.p.states[*i].ty.kind),
                     Some(Sym::Pool(_)) => {
-                        self.err("E016", loc, format!("풀 `{n}` 은(는) 값이 아님")).hint =
-                            format!("count({n}), any(x in {n}: ...), for x in {n} 로 쓴다");
+                        self.err("E016", loc, format!("풀 `{n}` 은(는) 값이 아님")).hint = format!("count({n}), any(x in {n}: ...), for x in {n} 로 쓴다");
                         return bad;
                     }
                     Some(_) => {
@@ -423,8 +420,7 @@ impl Ck<'_> {
                             Some(i) => (K::Field(slot, i), self.p.pools[pool].fields[i].1.kind),
                             None => {
                                 let all: Vec<_> = self.p.pools[pool].fields.iter().map(|f| f.0.clone()).collect();
-                                self.err("E010", loc, format!("{a} 에 필드 `{b}` 이(가) 없음")).hint =
-                                    format!("필드: {}, alive, id", all.join(", "));
+                                self.err("E010", loc, format!("{a} 에 필드 `{b}` 이(가) 없음")).hint = format!("필드: {}, alive, id", all.join(", "));
                                 return bad;
                             }
                         }
@@ -446,8 +442,7 @@ impl Ck<'_> {
                     return bad;
                 }
                 _ => {
-                    self.err("E016", loc, format!("`{n}` 을(를) 이렇게 첨자로 읽을 수 없음")).hint =
-                        "array/data 는 a[i], map 은 m[x, y]".into();
+                    self.err("E016", loc, format!("`{n}` 을(를) 이렇게 첨자로 읽을 수 없음")).hint = "array/data 는 a[i], map 은 m[x, y]".into();
                     return bad;
                 }
             },
@@ -495,8 +490,7 @@ impl Ck<'_> {
             }
             X::Rand(a, b) => {
                 if !cx.rand_ok {
-                    self.err("E019", loc, "rand 를 여기서 쓸 수 없음").hint =
-                        "먼저 `let r = rand(1 to 6)` 으로 뽑고 r 을 쓴다 (system/action/start 안에서만)".into();
+                    self.err("E019", loc, "rand 를 여기서 쓸 수 없음").hint = "먼저 `let r = rand(1 to 6)` 으로 뽑고 r 을 쓴다 (system/action/start 안에서만)".into();
                 }
                 let a = self.want(cx, a, Kind::Int, "rand");
                 let b = self.want(cx, b, Kind::Int, "rand");
@@ -600,8 +594,7 @@ impl Ck<'_> {
                         return lit(v, Kind::Int, loc);
                     }
                 }
-                self.err("E015", loc, format!("{n} 의 인자가 잘못됨")).hint =
-                    "len(array), width(map 또는 sprite), height(map 또는 sprite)".into();
+                self.err("E015", loc, format!("{n} 의 인자가 잘못됨")).hint = "len(array), width(map 또는 sprite), height(map 또는 sprite)".into();
                 bad
             }
             "abs" | "min" | "max" | "clamp" | "overlap" => {
@@ -631,10 +624,7 @@ impl Ck<'_> {
                         let sum = |a: &E, b: &E| int(K::Bin(Op::Add, a.clone().into(), b.clone().into()));
                         let lt = |a: &E, b: E| mk(K::Bin(Op::Lt, a.clone().into(), b.into()), Kind::Bool);
                         let and = |a: E, b: E| mk(K::Bin(Op::And, a.into(), b.into()), Kind::Bool);
-                        and(
-                            and(lt(&v[0], sum(&v[4], &v[6])), lt(&v[4], sum(&v[0], &v[2]))),
-                            and(lt(&v[1], sum(&v[5], &v[7])), lt(&v[5], sum(&v[1], &v[3]))),
-                        )
+                        and(and(lt(&v[0], sum(&v[4], &v[6])), lt(&v[4], sum(&v[0], &v[2]))), and(lt(&v[1], sum(&v[5], &v[7])), lt(&v[5], sum(&v[1], &v[3]))))
                     }
                 }
             }
@@ -670,8 +660,7 @@ impl Ck<'_> {
 
     fn act(&mut self, cx: &Cx, loc: Loc, what: &str) {
         if cx.mode != Mode::Act {
-            self.err("E019", loc, format!("{what}: draw 안에서는 상태를 바꿀 수 없음")).hint =
-                "draw 는 상태를 읽어서 그리기만 한다. 바꾸는 일은 system 에서 한다.".into();
+            self.err("E019", loc, format!("{what}: draw 안에서는 상태를 바꿀 수 없음")).hint = "draw 는 상태를 읽어서 그리기만 한다. 바꾸는 일은 system 에서 한다.".into();
         }
     }
 
@@ -721,8 +710,7 @@ impl Ck<'_> {
                     K::Local(i) => {
                         if !cx.mutable[i] {
                             let n = cx.locals[i].name.clone();
-                            self.err("E019", loc, format!("`{n}` 은(는) let 이라 바꿀 수 없음")).hint =
-                                format!("var {n}: 타입 = 값 으로 선언한다");
+                            self.err("E019", loc, format!("`{n}` 은(는) let 이라 바꿀 수 없음")).hint = format!("var {n}: 타입 = 값 으로 선언한다");
                         }
                         S::SetLocal(i, v)
                     }
@@ -789,13 +777,10 @@ impl Ck<'_> {
                 }
                 match e.kind {
                     Kind::Enum(i) => {
-                        let miss: Vec<String> = (0..self.p.enums[i].variants.len())
-                            .filter(|j| !seen.contains(&(*j as i64)))
-                            .map(|j| format!("{}.{}", self.p.enums[i].name, self.p.enums[i].variants[j]))
-                            .collect();
+                        let miss: Vec<String> =
+                            (0..self.p.enums[i].variants.len()).filter(|j| !seen.contains(&(*j as i64))).map(|j| format!("{}.{}", self.p.enums[i].name, self.p.enums[i].variants[j])).collect();
                         if !miss.is_empty() {
-                            self.err("E021", loc, format!("match 에 빠진 갈래: {}", miss.join(", "))).hint =
-                                "할 일이 없는 갈래도 `X.Y => { }` 로 적는다".into();
+                            self.err("E021", loc, format!("match 에 빠진 갈래: {}", miss.join(", "))).hint = "할 일이 없는 갈래도 `X.Y => { }` 로 적는다".into();
                         }
                     }
                     Kind::Bad => {}
@@ -831,8 +816,7 @@ impl Ck<'_> {
                 self.act(cx, loc, "spawn");
                 let pool = self.pool(cx, p, loc)?;
                 if cx.open.contains(&pool) {
-                    self.err("E022", loc, format!("{p} 을(를) 도는 중에 {p} 에 spawn 할 수 없음")).hint =
-                        "반복이 새 원소를 만날지 불분명해진다. 필요한 값을 var 에 모아 반복 뒤에 spawn 한다.".into();
+                    self.err("E022", loc, format!("{p} 을(를) 도는 중에 {p} 에 spawn 할 수 없음")).hint = "반복이 새 원소를 만날지 불분명해진다. 필요한 값을 var 에 모아 반복 뒤에 spawn 한다.".into();
                 }
                 cx.writes.insert(p.clone());
                 cx.spawns.insert(pool);
@@ -988,7 +972,11 @@ impl Ck<'_> {
                 if kinds.ends_with('s') {
                     es.push(lit(1, Kind::Int, loc));
                 }
-                if cmd == "text" { Draw::Text } else { Draw::Centered }
+                if cmd == "text" {
+                    Draw::Text
+                } else {
+                    Draw::Centered
+                }
             }
             _ => return bad(self),
         };
@@ -1022,10 +1010,7 @@ impl Ck<'_> {
 
 /// 원본들을 읽어 IR로 만든다. (파일 이름, 내용, 명세인가), 그림들
 pub fn load(files: &[(String, String, bool)], art: &Art) -> (Sources, Result<Program, Vec<Diag>>) {
-    let src = Sources {
-        names: files.iter().map(|f| f.0.clone()).collect(),
-        texts: files.iter().map(|f| f.1.clone()).collect(),
-    };
+    let src = Sources { names: files.iter().map(|f| f.0.clone()).collect(), texts: files.iter().map(|f| f.1.clone()).collect() };
     let mut items = vec![];
     let mut errs = vec![];
     for (i, (_, text, spec)) in files.iter().enumerate() {
@@ -1187,11 +1172,7 @@ impl Ck<'_> {
                     let mut init = vals.clone();
                     init.resize(len_v, vals.first().copied().unwrap_or(0));
                     // 바뀌지 않는 data는 실제 값의 범위까지 좁혀서 증명에 쓴다
-                    let ty = if *konst && ty.kind == Kind::Int {
-                        Ty { kind: ty.kind, lo: *init.iter().min().unwrap(), hi: *init.iter().max().unwrap() }
-                    } else {
-                        ty
-                    };
+                    let ty = if *konst && ty.kind == Kind::Int { Ty { kind: ty.kind, lo: *init.iter().min().unwrap(), hi: *init.iter().max().unwrap() } } else { ty };
                     self.declare(n, Sym::Array(self.p.arrays.len()), loc);
                     self.p.arrays.push(ArrD { name: n.clone(), ty, init, konst: *konst });
                 }
@@ -1205,10 +1186,8 @@ impl Ck<'_> {
                         ('.', _) => u32::MAX,
                         (_, Some(v)) => *v,
                         _ => {
-                            ck.err("E018", l, format!("스프라이트 색 글자 `{c}` 을(를) 모름")).hint = format!(
-                                ". 투명, {}, 소문자는 palette 로 정의",
-                                COLORS.iter().map(|c| format!("{} {}", c.1, c.0)).collect::<Vec<_>>().join(", ")
-                            );
+                            ck.err("E018", l, format!("스프라이트 색 글자 `{c}` 을(를) 모름")).hint =
+                                format!(". 투명, {}, 소문자는 palette 로 정의", COLORS.iter().map(|c| format!("{} {}", c.1, c.0)).collect::<Vec<_>>().join(", "));
                             0
                         }
                     });
@@ -1274,8 +1253,7 @@ impl Ck<'_> {
                                 }
                             },
                             _ => {
-                                self.err("E010", loc, format!("music 에 `{k}` 을(를) 이렇게 쓸 수 없음")).hint =
-                                    "tempo: 수, volume: 수, square/pulse/triangle/drum: \"악보\"".into();
+                                self.err("E010", loc, format!("music 에 `{k}` 을(를) 이렇게 쓸 수 없음")).hint = "tempo: 수, volume: 수, square/pulse/triangle/drum: \"악보\"".into();
                             }
                         }
                     }
@@ -1296,8 +1274,7 @@ impl Ck<'_> {
                             "volume" => (&mut s.volume, 0, 100),
                             "noise" => (&mut s.noise, 0, 100),
                             _ => {
-                                self.err("E010", e.loc, format!("sound 에 `{k}` 이(가) 없음")).hint =
-                                    "freq(Hz) slide(끝까지 변화량 Hz) ms volume(0~100) noise(0~100)".into();
+                                self.err("E010", e.loc, format!("sound 에 `{k}` 이(가) 없음")).hint = "freq(Hz) slide(끝까지 변화량 Hz) ms volume(0~100) noise(0~100)".into();
                                 continue;
                             }
                         };
@@ -1405,19 +1382,16 @@ impl Ck<'_> {
         // 4. 재귀 금지, action을 거친 효과
         if let Some(i) = cycle(&fn_edges) {
             let (n, l) = (self.p.fns[i].name.clone(), self.p.fns[i].loc);
-            self.err("E025", l, format!("fn `{n}` 이(가) 자기 자신을 부름")).hint =
-                "재귀는 없다. 모든 틱이 반드시 끝나도록 for 를 쓴다.".into();
+            self.err("E025", l, format!("fn `{n}` 이(가) 자기 자신을 부름")).hint = "재귀는 없다. 모든 틱이 반드시 끝나도록 for 를 쓴다.".into();
             return;
         }
         let edges: Vec<Vec<usize>> = act_cx.iter().map(|c| c.calls.iter().map(|x| x.0).collect()).collect();
         if let Some(i) = cycle(&edges) {
             let (n, l) = (self.p.actions[i].name.clone(), self.p.actions[i].loc);
-            self.err("E025", l, format!("action `{n}` 이(가) 자기 자신을 부름")).hint =
-                "재귀는 없다. 모든 틱이 반드시 끝나도록 for 를 쓴다.".into();
+            self.err("E025", l, format!("action `{n}` 이(가) 자기 자신을 부름")).hint = "재귀는 없다. 모든 틱이 반드시 끝나도록 for 를 쓴다.".into();
             return;
         }
-        let mut eff: Vec<(BTreeSet<String>, BTreeSet<usize>)> =
-            act_cx.iter().map(|c| (c.writes.clone(), c.spawns.clone())).collect();
+        let mut eff: Vec<(BTreeSet<String>, BTreeSet<usize>)> = act_cx.iter().map(|c| (c.writes.clone(), c.spawns.clone())).collect();
         for _ in 0..eff.len() {
             for i in 0..eff.len() {
                 for j in &edges[i] {
@@ -1455,7 +1429,8 @@ impl Ck<'_> {
                     m += &format!(" 실제로는 안 바꿈: {}.", extra.join(", "));
                 }
                 let fix = need.iter().cloned().collect::<Vec<_>>().join(", ");
-                self.err("E020", s.loc, m).hint = if need.is_empty() { "`writes` 를 지운다. 소리나 음악만 내는 system 이 아니면 할 일이 없는 것이다".into() } else { format!("writes {fix}") };
+                self.err("E020", s.loc, m).hint =
+                    if need.is_empty() { "`writes` 를 지운다. 소리나 음악만 내는 system 이 아니면 할 일이 없는 것이다".into() } else { format!("writes {fix}") };
             }
         }
 
@@ -1519,8 +1494,7 @@ impl Ck<'_> {
                     let mut old = false;
                     e.walk(&mut |x| old |= matches!(x.k, K::Old(_)));
                     if let (RuleKind::Each(_), Some(l)) = (kind, cell(&self.p, &e)) {
-                        self.err("E029", l, "each 규칙에서는 array 의 칸을 바로 읽을 수 없음").hint =
-                            "원소의 필드, state, count, data, map 으로 쓴다. 배열 내용이 필요하면 필드에 복사해 둔다.".into();
+                        self.err("E029", l, "each 규칙에서는 array 의 칸을 바로 읽을 수 없음").hint = "원소의 필드, state, count, data, map 으로 쓴다. 배열 내용이 필요하면 필드에 복사해 둔다.".into();
                     }
                     if let Some((l, why)) = untracked(&self.p, &e) {
                         self.err("E030", l, format!("증명기가 따라갈 수 없는 집계라서 규칙에 쓸 수 없음: {why}")).hint = crate::help::hint("E030").into();
@@ -1607,7 +1581,11 @@ impl Ck<'_> {
                     }
                     Some(Sym::Array(i)) => {
                         let d = &self.p.arrays[*i];
-                        if d.konst { join(&d.init) } else { format!("{}개의 {}", d.init.len(), self.show_ty(&d.ty)) }
+                        if d.konst {
+                            join(&d.init)
+                        } else {
+                            format!("{}개의 {}", d.init.len(), self.show_ty(&d.ty))
+                        }
                     }
                     Some(Sym::Map(i)) => {
                         let d = &self.p.maps[*i];

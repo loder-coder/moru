@@ -288,9 +288,7 @@ fn assume_is_used_but_reported() {
 #[test]
 fn sums_ignore_what_is_outside() {
     let spec = "intent I \"i\"\nrule r for I: always n == sum(i in 1 to 3: a[i])\n";
-    let s = |at: u32, by: u32| {
-        format!("array a[5]: int[0 to 1] = 0 state {{ n: int[0 to 3] = 0 }} system s writes a, n {{ if a[{at}] == 0 {{ a[{at}] = 1  n = min(n + {by}, 3) }} }} tick {{ s }}")
-    };
+    let s = |at: u32, by: u32| format!("array a[5]: int[0 to 1] = 0 state {{ n: int[0 to 3] = 0 }} system s writes a, n {{ if a[{at}] == 0 {{ a[{at}] = 1  n = min(n + {by}, 3) }} }} tick {{ s }}");
     for at in 0..5 {
         let inside = (1..=3).contains(&at) as u32;
         assert!(failures(&s(at, inside), spec).is_empty(), "{at}");
@@ -353,10 +351,7 @@ fn many_unknown_writes_are_not_forgotten_wrongly() {
         let others = (1..n).map(|i| format!("i0 >= i{i}")).collect::<Vec<_>>().join(" or ");
         format!("array a[100]: int[0 to 1] = 0 system s writes a, random {{ let i0 = rand(0 to 99) {first} {more} assert {others} or {check} }} tick {{ s }}")
     };
-    for (first, right, wrong) in [
-        ("fill a = 0  a[i0] = 1", "a[i0] == 1", "a[i0] == 0"),
-        ("let was = a[i0]  a[i0] = 1 - was", "a[i0] == 1 - was", "a[i0] == was"),
-    ] {
+    for (first, right, wrong) in [("fill a = 0  a[i0] = 1", "a[i0] == 1", "a[i0] == 0"), ("let was = a[i0]  a[i0] = 1 - was", "a[i0] == 1 - was", "a[i0] == was")] {
         assert!(failures(&s(6, first, right), "").is_empty(), "{first}"); // 이 꼴의 물음이 풀이기의 힘이 닿는 곳인지
         assert_eq!(failures(&s(12, first, wrong), ""), ["V09"], "{first}");
     }
@@ -387,9 +382,7 @@ fn cells_written_in_one_branch_are_unknown_after() {
 /// 집계의 본문에서 하는 계산도 보통 계산처럼 의무가 된다.
 #[test]
 fn sum_bodies_must_be_computable() {
-    let s = |e: &str| {
-        format!("array a[5]: int[0 to 4] = 0 pool p[3] {{ x: int[0 to 9] }} state {{ n: int[0 to 9] = 0 }} system s writes n {{ if {e} {{ n = 1 }} }} tick {{ s }}")
-    };
+    let s = |e: &str| format!("array a[5]: int[0 to 4] = 0 pool p[3] {{ x: int[0 to 9] }} state {{ n: int[0 to 9] = 0 }} system s writes n {{ if {e} {{ n = 1 }} }} tick {{ s }}");
     assert_eq!(failures(&s("any(i in 0 to 4: 8 / a[i] == 2)"), ""), ["V03"]);
     assert_eq!(failures(&s("count(i in 0 to 4: a[i + 1] == 2) > 1"), ""), ["V02"]);
     assert_eq!(failures(&s("all(e in p: a[e.x] == 2)"), ""), ["V02"]);
@@ -507,8 +500,7 @@ fn scenarios_hear_music_and_count_ticks() {
 #[test]
 fn pictures_become_sprites() {
     // 4x2: 빨강 초록 파랑 흰색 / 투명 옅은것 검정 회색
-    let px: [[u8; 4]; 8] =
-        [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4], [0; 4], [9, 9, 9, 100], [0, 0, 0, 255], [128, 128, 128, 200]];
+    let px: [[u8; 4]; 8] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4], [0; 4], [9, 9, 9, 100], [0, 0, 0, 255], [128, 128, 128, 200]];
     let mut file = vec![];
     let mut e = png::Encoder::new(&mut file, 4, 2);
     e.set_color(png::ColorType::Rgba);
@@ -773,7 +765,13 @@ impl Gen {
                 format!("for i{n} in 0 to {hi} {{ {b} }}")
             }
             _ => {
-                let p = if !self.elems.iter().any(|e| e.1 == "p") { "p" } else if !self.elems.iter().any(|e| e.1 == "q") { "q" } else { return "f = false".into() };
+                let p = if !self.elems.iter().any(|e| e.1 == "p") {
+                    "p"
+                } else if !self.elems.iter().any(|e| e.1 == "q") {
+                    "q"
+                } else {
+                    return "f = false".into();
+                };
                 let (x, y, g) = (self.fitted(0, 7), self.fitted(-4, 4), self.bool(1));
                 format!("spawn {p} {{ x: {x}, y: {y}, g: {g} }} else {{ }}")
             }
@@ -888,7 +886,11 @@ impl Gen {
             10 => format!("{e}.y = {}", self.fitted(-4, 4)),
             _ => format!("{e}.x = {}", self.fitted(0, 7)),
         };
-        if self.r.below(3) == 0 { format!("if {} {{ {s} }}", self.bool(1)) } else { s }
+        if self.r.below(3) == 0 {
+            format!("if {} {{ {s} }}", self.bool(1))
+        } else {
+            s
+        }
     }
     /// 바뀌는지 지켜볼 값
     fn watched(&mut self) -> String {
@@ -909,8 +911,16 @@ impl Gen {
         self.impure = true;
         // 규칙을 지키는 원소만 생기게 해서, 깨진다면 시험할 system이 깬 것이 되게 한다
         let keep = [
-            "{x} <= a", "{x} <= a + 1", "{y} <= c or {g}", "{x} >= count(q)", "{x} + b <= 7", "{g} implies {x} >= b",
-            "{x} <= count(k0 in 0 to 4: arr[k0] > 0) + 2", "{x} <= 5", "{g} or m != M.B", "{y} <= count(k0 in p: k0.g) + 1",
+            "{x} <= a",
+            "{x} <= a + 1",
+            "{y} <= c or {g}",
+            "{x} >= count(q)",
+            "{x} + b <= 7",
+            "{g} implies {x} >= b",
+            "{x} <= count(k0 in 0 to 4: arr[k0] > 0) + 2",
+            "{x} <= 5",
+            "{g} or m != M.B",
+            "{y} <= count(k0 in p: k0.g) + 1",
         ];
         let rule = self.pick(&keep);
         let with = |x: &str, y: &str, g: &str| rule.replace("{x}", x).replace("{y}", y).replace("{g}", g);
@@ -949,7 +959,11 @@ impl Gen {
         }
         if inner < 3 {
             b += "}\n";
-            if inner == 0 { drop(self.vars.pop()) } else { drop(self.elems.pop()) }
+            if inner == 0 {
+                drop(self.vars.pop())
+            } else {
+                drop(self.elems.pop())
+            }
         }
         b += &match self.r.below(5) {
             0 if outer < 3 => format!("if o{n}.alive {{ kill o{n} }}\n"),

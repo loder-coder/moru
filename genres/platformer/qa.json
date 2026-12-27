@@ -1,0 +1,15 @@
+{
+  "names": {
+    "뛴 수": "vy -> -6",
+    "떨어짐": "falls up",
+    "땅에 닿음": "ground -> true",
+    "깸": "mode -> Clear"
+  },
+  "pairs": [
+    {
+      "after": "falls up",
+      "expect": "ground -> true",
+      "within": 60
+    }
+  ]
+}
