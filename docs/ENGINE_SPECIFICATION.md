@@ -1,6 +1,6 @@
 # 엔진 명세
 
-지금 있는 것은 [LANGUAGE](LANGUAGE.md)에 있다. 여기는 더할 것이다. **아래 문법은 제안이고 아직 구현되지 않았다.**
+지금 있는 문법은 모두 [LANGUAGE](LANGUAGE.md)에 있다. 여기는 원칙과, **아직 만들지 않은 것**의 순서다.
 
 ## 좌표
 
@@ -16,25 +16,19 @@ fn iso_x(x: int[0 to 63], y: int[0 to 63]) -> int[-1008 to 1008] = (x - y) * 16
 fn iso_y(x: int[0 to 63], y: int[0 to 63]) -> int[0 to 1008] = (x + y) * 8
 ```
 
-## 더할 그리기 (1단계)
+## 그리기 (만들었다)
 
-```
-anim walk_down = "hero.png" grid 16 16 at (0, 0) frames 4 every 8   // 한 줄에 4장, 8틱마다
-image(walk_down, clock, x, y)                                       // clock 은 게임의 상태
+처음의 제안은 이 자리에 있었다. 실제로 만든 것은 [LANGUAGE](LANGUAGE.md#보이는-것-타일-카메라-정렬-애니메이션)에, 까닭은 [ADR 0017](ADR/0017-visuals-are-ordinary-statements.md)~[0019](ADR/0019-playback-is-state.md)에 있다. 제안과 달라진 것:
 
-camera(cx, cy)                       // 이 뒤로는 월드 좌표로 그린다
-tiles(level) { '#' => wall  '.' => floor }       // 보이는 칸만 그린다
-sorted {                             // 안의 그림을 깊이 순서로 그린다
-  for f in foes { image(slime, f.x, f.y) depth f.y }
-  image(hero, x, y) depth y
-}
-camera(0, 0)                         // 다시 화면 좌표 (점수, 체력)
-flash(#white) { image(slime, f.x, f.y) }         // 실루엣을 한 색으로 (피격)
-```
+| 제안 | 만든 것 | 까닭 |
+|---|---|---|
+| `camera(cx, cy)` 뒤로는 모두 월드 | `in view { }` 안만 월드 | 되돌리기를 잊으면 점수판까지 움직인다. 묶음이면 잊을 수 없다 |
+| 따라가기, 경계, 흔들림은 게임이 `clamp`로 | `camera view { follow bounds dead ease speed snap shake window }` | 직접 짜는 일을 없애는 것이 목적이다 |
+| `depth y`를 그리기마다 | 기본은 그림의 아래 끝, 다를 때만 `depth 식 { }` | 대부분 같은 식이었다 |
+| `image(walk_down, clock, x, y)` | `image(look, x, y)`. 재생은 상태가 갖는다 | 장 번호를 게임이 세면 번쩍임이 생긴다. 판정이 장에 맞아야 한다 |
+| 층마다 그림만 | `solid`로 벽까지 | 그림과 벽이 어긋나지 않는다 |
 
-- **depth를 게임이 정한다.** 그래서 y 정렬, 쿼터뷰, 층 구분이 같은 기능이다.
-- **그리기는 상태를 바꾸지 못한다.** 지금 원칙 그대로다. 규칙의 증명은 영향을 받지 않고, 그리기 식의 안전(첨자 범위)만 지금처럼 증명한다.
-- 카메라 따라가기, 경계, 흔들림은 계속 `clamp`와 상태로 쓴다. 자주 쓰는 꼴은 견본과 안내에 둔다.
+그대로인 원칙: **그리기는 상태를 바꾸지 못한다.**
 
 ## 나중에 할 것과 이유
 
@@ -45,10 +39,10 @@ flash(#white) { image(slime, f.x, f.y) }         // 실루엣을 한 색으로 (
 | 소리 파일, 음량 조절 | 소리 단계 | MIT인 audiobox-rs를 살펴본다 |
 | 맵 파일 분리 | 레벨 편집기 단계 | 편집기가 소스를 고치지 않게 |
 | 회전, 확대 | 필요해질 때 | 도트가 뭉개지기 쉽다 |
-| 셰이더, GPU | 측정이 필요를 보일 때 | 지금 화면 한 장이 0.11ms다 |
+| 셰이더, GPU | 측정이 필요를 보일 때 | 타일 10,675개와 개체 512개를 그려도 한 장에 1.1ms다 ([측정](RENDERING_ARCHITECTURE.md#측정)) |
 | 물리 엔진 | 하지 않음 | 소수점 물리는 증명할 수 없다. 정수 충돌 견본을 준다 |
 | 엔티티·컴포넌트 | 하지 않음 | 풀과 system이 같은 일을 하고 증명된다 |
 
 ## 성능 기준
 
-480x270에서 원소 500개와 화면을 채운 타일을 그리는 데 2ms 이하. 자동 시험으로 지킨다.
+480x270에서 원소 500개와 화면을 채운 타일을 그리는 데 2ms 이하. 지금은 0.25ms다. 시간은 컴퓨터마다 달라 자동 시험으로 지키지 않고 `cargo bench --bench render`로 잰다.

@@ -38,17 +38,27 @@ impl Font {
     }
 }
 
+/// 무엇을 어디에 칠하는가와 따로, 어떻게 칠하는가
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    /// 이 안에만 칠한다: 왼쪽, 위, 오른쪽, 아래 (끝은 넣지 않는다)
+    pub clip: [i64; 4],
+    /// 있으면 모든 점을 이 색으로
+    pub ink: Option<u32>,
+}
+
 pub struct Canvas {
     pub w: i64,
     pub h: i64,
     pub px: Vec<u32>,
+    style: Style,
     /// 있으면 색 대신 몇 번째 그리기인지를 칠하고(1부터), 그리기마다 처음에 칠한 점의 수를 센다
     pub owners: Option<Vec<u32>>,
 }
 
 impl Canvas {
     pub fn new(w: i64, h: i64) -> Canvas {
-        Canvas { w, h, px: vec![0; (w * h) as usize], owners: None }
+        Canvas { w, h, px: vec![0; (w * h) as usize], style: Style { clip: [0, 0, w, h], ink: None }, owners: None }
     }
     /// 어느 점을 누가 칠했는지 보는 화면
     pub fn traced(w: i64, h: i64) -> Canvas {
@@ -69,8 +79,9 @@ impl Canvas {
     }
 
     fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, c: u32) {
-        let (x0, x1) = (x.clamp(0, self.w), x.saturating_add(w).clamp(0, self.w));
-        let (y0, y1) = (y.clamp(0, self.h), y.saturating_add(h).clamp(0, self.h));
+        let [l, t, r, b] = self.style.clip;
+        let (x0, x1) = (x.max(l), x.saturating_add(w).min(r));
+        let (y0, y1) = (y.max(t), y.saturating_add(h).min(b));
         if x0 < x1 {
             for y in y0..y1 {
                 self.fill(y * self.w + x0, y * self.w + x1, c);
@@ -79,8 +90,41 @@ impl Canvas {
     }
 
     fn dot(&mut self, x: i64, y: i64, c: u32) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+        let [l, t, r, b] = self.style.clip;
+        if x >= l && y >= t && x < r && y < b {
             self.fill(y * self.w + x, y * self.w + x + 1, c);
+        }
+    }
+
+    /// 스프라이트. 보이는 줄과 칸만 한 줄씩 옮긴다
+    fn blit(&mut self, s: &SpriteD, x: i64, y: i64, flip: bool) {
+        let [l, t, r, b] = self.style.clip;
+        let (x0, x1) = (x.max(l), (x + s.w).min(r));
+        if x0 >= x1 {
+            return;
+        }
+        for row in y.max(t)..(y + s.h).min(b) {
+            let from = ((row - y) * s.w) as usize;
+            let (a, z) = if flip { (x + s.w - x1, x + s.w - x0) } else { (x0 - x, x1 - x) };
+            let src = &s.px[from + a as usize..from + z as usize];
+            let to = (row * self.w + x0) as usize;
+            if self.owners.is_some() {
+                for (i, p) in src.iter().enumerate().filter(|p| *p.1 != u32::MAX) {
+                    let i = to + if flip { src.len() - 1 - i } else { i };
+                    self.fill(i as i64, i as i64 + 1, *p);
+                }
+                continue;
+            }
+            let out = &mut self.px[to..to + src.len()];
+            let ink = self.style.ink;
+            let put = |(o, p): (&mut u32, &u32)| *o = if *p == u32::MAX { *o } else { *p };
+            let dye = |c: u32| move |(o, p): (&mut u32, &u32)| *o = if *p == u32::MAX { *o } else { c };
+            match (ink, flip) {
+                (None, false) => out.iter_mut().zip(src).for_each(put),
+                (None, true) => out.iter_mut().zip(src.iter().rev()).for_each(put),
+                (Some(c), false) => out.iter_mut().zip(src).for_each(dye(c)),
+                (Some(c), true) => out.iter_mut().zip(src.iter().rev()).for_each(dye(c)),
+            }
         }
     }
 
@@ -106,15 +150,18 @@ impl Canvas {
         }
     }
 
-    pub fn command(&mut self, d: Draw, a: &[i64; 5], text: &str, sprites: &[SpriteD]) {
+    /// 그리기 하나. 좌표는 화면의 점이다
+    pub fn paint(&mut self, d: Draw, a: &[i64; 5], text: &str, style: &Style, sprites: &[SpriteD]) {
+        self.style = *style;
         // 화면 밖 멀리의 좌표도 안전하게
         let v = a.map(|x| x.clamp(-1 << 30, 1 << 30));
-        let col = |i: usize| a[i] as u32 & 0xffffff;
+        let ink = style.ink;
+        let col = |i: usize| ink.unwrap_or(a[i] as u32 & 0xffffff);
         if let Some(v) = &mut self.owners {
             v.push(0);
         }
         match d {
-            Draw::Background => self.fill(0, self.w * self.h, col(0)),
+            Draw::Background => self.rect(0, 0, self.w, self.h, col(0)),
             Draw::Rect => self.rect(v[0], v[1], v[2], v[3], col(4)),
             Draw::Frame => {
                 let (x, y, w, h, c) = (v[0], v[1], v[2], v[3], col(4));
@@ -142,23 +189,15 @@ impl Canvas {
                     self.dot(x + (x2 - x) * i / n, y + (y2 - y) * i / n, c);
                 }
             }
-            Draw::Image(s) => {
-                let s = &sprites[s];
-                for r in 0..s.h {
-                    for i in 0..s.w {
-                        let p = s.px[(r * s.w + if v[2] != 0 { s.w - 1 - i } else { i }) as usize];
-                        if p != u32::MAX {
-                            self.dot(v[0] + i, v[1] + r, p);
-                        }
-                    }
-                }
-            }
+            Draw::Image(s) => self.blit(&sprites[s], v[0], v[1], v[2] != 0),
             Draw::Text => self.text(v[0], v[1], text, col(2), v[3].clamp(1, 8)),
             Draw::Centered => {
                 let size = v[2].clamp(1, 8);
-                let x = (self.w - font().width(text) * size) / 2;
-                self.text(x, v[0], text, col(1), size);
+                let [l, _, r, _] = style.clip;
+                self.text((l + r - font().width(text) * size) / 2, v[0], text, col(1), size);
             }
+            // 장면(scene.rs)이 그림이나 네모로 바꾸어 준다
+            Draw::Tiles(_) | Draw::Pick => {}
         }
     }
 

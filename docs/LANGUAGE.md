@@ -8,6 +8,7 @@
 - `to` 는 언제나 끝 값을 **포함**한다. `int[0 to 3]`, `for i in 0 to 9`, `rand(1 to 6)`.
 - 이름은 종류를 막론하고 전체에서 하나뿐이다. 가리기(shadowing)는 오류다. 지역 이름(매개변수, let, var, 도는 변수)은 그 안에서만 살므로 다른 fn이나 system에서 또 써도 되지만, 전역 이름과 같을 수는 없다.
 - 예약어는 이름으로 쓸 수 없다: 선언과 문장에 나오는 낱말 전부, 특히 `to in any old when play music save start draw tick data map` 과 그리기 명령.
+- 새 낱말 `tiles camera anim sorted depth layer flash blink restart solid` 는 예약어가 아니다. 제자리에서만 뜻을 갖는다.
 - 재귀, while, 전역 부작용, null, 예외, 부동소수점, 암묵적 형변환이 없다. 모든 틱은 반드시 끝난다.
 - 세미콜론과 줄바꿈은 의미가 없다. 주석은 `//`.
 
@@ -15,7 +16,7 @@
 
 | 위치 | 넣는 것 |
 |---|---|
-| `src/*.moru` | game const enum state save pool array data map palette sprite sound music fn action system start draw tick |
+| `src/*.moru` | game const enum state save pool array data map tiles camera anim palette sprite sound music fn action system start draw tick |
 | `spec/*.moru` | intent rule goal scenario |
 | `art/*.png` | 그림 파일 (없어도 됨) |
 
@@ -133,6 +134,7 @@ draw {
 | `kill f` / `clear foes` / `fill board = 0` | 원소 제거 / 풀 비우기 / 배열 채우기 |
 | `do 이름(인자)` / `play 소리` | |
 | `play 음악` / `stop music` | 배경 음악을 바꾼다 / 끈다. 이미 나오는 음악이면 그대로 이어진다 |
+| `restart look` / `flash look #white for 8` / `blink look for 60` | 애니메이션을 처음부터 / 한 색으로 반짝임 / 깜빡임 ([보이는 것](#보이는-것-타일-카메라-정렬-애니메이션)) |
 | `assert 식` | 증명하고, 뒤에서 사실로 쓴다 |
 | `assume 식 "이유"` | 증명 없이 믿는다. 보고서에 공개된다. 되도록 쓰지 않는다 |
 
@@ -149,7 +151,101 @@ draw {
 
 ### 그리기 (draw 안에서만, 상태를 못 바꾼다)
 
-`background(색)` `rect(x,y,w,h,색)` `frame(x,y,w,h,색)` `circle(x,y,r,색)` `line(x1,y1,x2,y2,색)` `image(스프라이트,x,y)` `image(스프라이트,x,y,좌우반전)` `text(x,y,색,"점수 {score}")` `text(x,y,색,"..",크기)` `centered(y,색,"..",크기)`. 글자 높이는 약 12픽셀, 한글 폭은 12픽셀. 뒤에 그린 것이 위에 온다.
+`background(색)` `rect(x,y,w,h,색)` `frame(x,y,w,h,색)` `circle(x,y,r,색)` `line(x1,y1,x2,y2,색)` `image(스프라이트,x,y)` `image(스프라이트,x,y,좌우반전)` `text(x,y,색,"점수 {score}")` `text(x,y,색,"..",크기)` `centered(y,색,"..",크기)`. 글자 높이는 약 12픽셀, 한글 폭은 12픽셀. 뒤에 그린 것이 위에 온다. 타일, 카메라, 앞뒤 정렬, 애니메이션은 바로 아래에 있다.
+
+## 보이는 것: 타일, 카메라, 정렬, 애니메이션
+
+세계가 화면보다 크거나, 앞뒤로 겹치거나, 움직이는 그림이 있으면 이것을 쓴다. **직접 짜지 않는다**: 반복문으로 타일을 그리거나, 좌표에서 카메라를 빼거나, 줄마다 앞뒤를 가리거나, 장 번호를 세지 않는다. 아래는 하나의 게임이다.
+
+```moru 보이는 것
+game "숲" { screen 160 120 }
+map level { "################" "#....T.........#" "#..............#" "#.......T......#" "#..............#" "#...T......T...#" "#..............#" "#..............#" "#.........T....#" "################" }
+sprite rock { "DDDD" "DAAD" "DAAD" "DDDD" }
+sprite tree { ".GGGG." "GGGGGG" "GGGGGG" ".GGGG." "..UU.." "..UU.." }
+sprite stand { "PPPP" "RRRR" "NNNN" "N..N" }
+sprite step { "PPPP" "RRRR" "NNNN" ".NN." }
+sprite dust0 { ".A" "A." }
+sprite dust1 { "A." ".A" }
+
+// 글자마다 그림. solid 는 막힌 칸, [a, b] 는 바둑판처럼 번갈아. 안 적은 글자는 빈 칸
+tiles ground = level size 16 { '#' = rock solid  'T', '.' = [#30503a, #2c4a36] }
+tiles trees = level size 16 { 'T' = tree solid }
+
+// 클립 이름 = 그림들. every 는 한 장이 머무는 틱(없으면 8), once 는 한 번만, flip 은 좌우로 뒤집은 것
+anim hero when mode == Mode.Play {          // when 이 거짓인 동안 멈춘다 (없어도 됨)
+  idle = stand
+  right = [stand, step] every 8
+  left = flip right
+}
+anim puff { rise = [dust0, dust1] every [4, 6] once }
+
+enum Mode { Play, Stop }
+state { mode: Mode = Mode.Play  x: int[0 to 252] = 40  y: int[0 to 156] = 40  hp: int[0 to 3] = 3  look: hero = hero.idle }
+pool puffs[8] { x: int[0 to 252]  y: int[0 to 156]  look: puff }
+
+// 따라갈 세계의 점. follow 만 있으면 된다
+camera view { follow: (x + 2, y + 2)  bounds: (0, 0, 256, 160)  ease: 4 }
+
+fn free(px: int[-1 to 253], py: int[-1 to 157]) -> bool = not solid(ground, px, py, 4, 4) and not solid(trees, px, py, 4, 4)
+
+system walk when mode == Mode.Play writes x, y, look, puffs {
+  let l = held(Key.Left)
+  let r = held(Key.Right)
+  if l and free(x - 1, y) { x -= 1 }
+  if r and free(x + 1, y) { x += 1 }
+  if held(Key.Up) and free(x, y - 1) { y -= 1 }
+  if held(Key.Down) and free(x, y + 1) { y += 1 }
+  look = if r then hero.right else if l then hero.left else hero.idle     // 매 틱 적어도 같은 클립이면 이어진다
+  if look.fresh and look.frame == 1 { spawn puffs { x: x, y: y, look: puff.rise } else { } }   // 발을 디딘 틱
+}
+system hurt when mode == Mode.Play and pressed(Key.B) writes hp, look, mode {
+  hp = max(hp - 1, 0)
+  flash look #white for 6        // 6틱 동안 흰 실루엣
+  blink look for 30              // 30틱 동안 깜빡임
+  if hp == 0 { mode = Mode.Stop }
+}
+system fade writes puffs { for p in puffs { if p.look.ended { kill p } } }
+tick { walk hurt fade }
+
+draw {
+  in view by 1/2 { circle(80, 40, 30, #teal) }     // 절반만 움직이는 먼 배경
+  in view {                      // 이 안은 세계의 좌표. 카메라가 저절로 빠진다
+    tiles(ground)
+    sorted {                     // 발밑(그림의 아래 끝)이 아래에 있는 것이 앞에 온다
+      tiles(trees)
+      image(look, x, y)
+      layer -1 { for p in puffs { image(p.look, p.x, p.y) } }     // 층이 먼저, 그 안에서 깊이
+    }
+  }
+  text(4, 4, #white, "체력 {hp}")   // 밖은 화면의 좌표
+}
+```
+
+| 선언 | 꼴 |
+|---|---|
+| `tiles 이름 = 맵 size 16 { 글자 = 그림 }` | `size (w, h)` 도 된다. 그림은 스프라이트나 색, `solid` 만 적어도 된다. 칸보다 큰 그림은 칸의 아래 가운데에 맞춘다 |
+| `tiles 이름 = 배열 wide 10 size 8 { 1 = red }` | array 나 data 를 한 줄 10칸으로 본다. 게임이 배열을 바꾸면 화면도 바뀐다 |
+| `tiles 이름 = 맵 right (16, 8) down (-16, 8) { .. }` | 마름모(쿼터뷰): 맵에서 오른쪽, 아래로 한 칸 갈 때의 화면 거리. 이때는 색과 `solid` 를 못 쓴다. 부딪힘은 맵의 글자로 판단한다 |
+| `camera 이름 { follow: (x, y) .. }` | 아래 표 |
+| `anim 이름 { 클립 = .. }` | 그림 하나, `[a, b]`, `flip 앞의클립`, `"hero.png" cut (x, y, w, h) frames 4`(가로로 이어진 네 장). 뒤에 `every 8` 또는 `every [4, 2, 6]`, `once`. 한 anim 의 그림은 크기가 모두 같다 |
+
+| 카메라 | 뜻 (`follow` 말고는 없어도 됨) |
+|---|---|
+| `follow: (x, y)` | 따라갈 세계의 점. 화면의 가운데에 온다. 다른 자리에 두려면 `at: (40, 60)` |
+| `bounds: (x, y, 폭, 높이)` | 이 밖을 비추지 않는다. 화면보다 작은 세계는 가운데에 온다 |
+| `dead: (24, 16)` | 이 크기의 네모 안에서 움직이면 따라가지 않는다 |
+| `ease: 8` / `speed: 2` | 틱마다 남은 거리의 1/8만큼 / 한 틱에 2점까지. 둘 다 `(가로, 세로)` 도 된다 |
+| `snap: 조건` | 참인 틱에는 바로 그 자리로 (순간이동, 방 바꾸기) |
+| `shake: 점` | 이만큼 흔들린다(0~64). 줄어드는 값을 준다: `shake: max(safe - 48, 0) / 4`. 세계의 끝에서는 흔들리는 만큼 밖이 보일 수 있다 |
+| `window: (x, y, 폭, 높이)` | 화면의 이 자리에만 그린다. 카메라를 둘 두면 화면을 나눌 수 있다 |
+
+- 카메라는 모든 system 이 끝난 뒤에 움직인다. 화면 왼쪽 위의 세계 좌표는 `view.x`, `view.y` 로 system 과 draw 에서 읽는다(마우스가 가리키는 곳은 `mouse_x + view.x`). 바꿀 수 없고, fn 과 규칙에서는 읽지 못한다.
+- `solid(층, x, y)`, `solid(층, x, y, 폭, 높이)`: 세계의 그 점이나 네모가 막힌 칸에 닿는가. 맵 밖은 막혀 있어서 따로 경계를 볼 필요가 없다. 폭과 높이는 상수. 맵을 고치면 그림과 벽이 함께 바뀐다. `width(층)`, `height(층)` 은 세계의 크기(점).
+- `sorted` 안에서 깊이는 저절로 그림의 아래 끝이다. 발이 아래 끝이 아니면 `depth y + 6 { image(..) }`. 깊이까지 같으면 나중에 그린 것이 앞이다. `layer`, `depth` 는 `sorted` 안에서만 쓴다.
+- anim 의 이름은 타입이다. state 와 풀의 필드가 가질 수 있고, `image(look, x, y)` 로 그린다. 켜진 뒤로는 저절로 돈다. 다른 클립을 넣으면 처음부터, 같은 클립이면 이어서 돈다.
+- 재생에서 읽는 것: `look.frame`(0부터), `look.fresh`(이번 틱에 다음 장이 됨), `look.looped`(처음으로 돌아옴), `look.ended`(이번 틱에 끝남), `look.done`(끝난 채로 있음). 칼이 나가는 장에 한 번만 때리려면 `if look == hero.slash and look.fresh and look.frame == 2`. 장을 건너뛰는 일은 없다. 클립을 바꾼 틱의 첫 장은 `fresh` 가 아니다.
+- `restart look` 은 같은 클립을 처음부터, `look.speed = 50` 은 절반의 빠르기(0~400).
+- anim 이 아닌 것의 반짝임은 draw 에서 `flash #white when f.hurt > 0 { image(slime, f.x, f.y) }`.
 
 ## 명세
 

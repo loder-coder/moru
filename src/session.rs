@@ -172,7 +172,11 @@ impl Session {
             vm.load(&[(name, v)]);
         }
         let broken = vm.begin().err();
-        places(&pr.p, &setup.set)?.into_iter().for_each(|(at, v, _)| vm.mem[at] = v);
+        let set = places(&pr.p, &setup.set)?;
+        set.iter().for_each(|(at, v, _)| vm.mem[*at] = *v);
+        if !set.is_empty() && broken.is_none() {
+            vm.settle().map_err(|v| format!("그 값으로는 카메라의 자리를 정할 수 없음: {}", v.what))?;
+        }
         let now = Moment::of(&vm);
         let mut vm = now.wake(&c);
         let met = |g: &(usize, Option<usize>)| (broken.is_none() && vm.eval(g.0).is_ok_and(|v| v != 0)).then_some(0);
@@ -417,8 +421,17 @@ impl Session {
         }
         let mut o = Map::new();
         for n in look {
-            let have = || all.as_object().unwrap().keys().chain(self.pr.p.maps.iter().map(|m| &m.name)).cloned().collect::<Vec<_>>().join(" ");
-            let v = all.get(n).cloned().or_else(|| self.map(n)).ok_or_else(|| format!("`{n}`: 그런 state, array, pool, map 이 없음 (있는 것: {})", have()))?;
+            let have = || {
+                all.as_object()
+                    .unwrap()
+                    .keys()
+                    .chain(self.pr.p.maps.iter().map(|m| &m.name).filter(|n| !ir::made(n)))
+                    .chain(self.pr.p.layers.iter().map(|l| &l.name))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let v = all.get(n).cloned().or_else(|| self.map(n)).or_else(|| self.tiles(n)).ok_or_else(|| format!("`{n}`: 그런 state, array, pool, map 이 없음 (있는 것: {})", have()))?;
             o.insert(n.clone(), v);
         }
         Ok(o.into())
@@ -426,9 +439,38 @@ impl Session {
 
     /// 맵은 바뀌지 않으므로 이름을 대고 물을 때만 보인다. 소스에 적힌 모양 그대로
     fn map(&self, name: &str) -> Option<Value> {
-        let m = self.pr.p.maps.iter().find(|m| m.name == name)?;
+        let m = self.pr.p.maps.iter().find(|m| m.name == name && !ir::made(name))?;
         let row = |r: &[i64]| r.iter().map(|c| char::from_u32(*c as u32).unwrap_or('?')).collect::<String>();
         Some(m.cells.chunks(m.w as usize).map(row).collect())
+    }
+
+    /// 타일 층: 어느 표로 그리는지, 칸의 크기, 무엇이 막혔는지
+    pub fn tiles(&self, name: &str) -> Option<Value> {
+        let p = &self.pr.p;
+        let d = p.layers.iter().find(|d| d.name == name)?;
+        let (from, map) = match d.grid {
+            ir::Grid::Map(i) => (&p.maps[i].name, true),
+            ir::Grid::Array(i) => (&p.arrays[i].name, false),
+        };
+        let key = |id: i64| if map { char::from_u32(id as u32).unwrap_or('?').to_string() } else { id.to_string() };
+        let pic = |x: &ir::Pic| match x {
+            ir::Pic::Sprite(i) => p.sprites[*i].name.clone(),
+            ir::Pic::Color(c) => format!("#{c:06x}"),
+        };
+        let kinds: Map<String, Value> = d.kinds.iter().filter(|k| !k.pics.is_empty()).map(|k| (key(k.id), k.pics.iter().map(pic).collect::<Vec<_>>().join(", ").into())).collect();
+        let mut o = json!({ "from": from, "cells": [d.w, d.h], "pictures": kinds });
+        // 막힘을 게임이 직접 셈하는 층도 있다. 빈 목록은 막힌 칸이 없다는 말로 읽힌다
+        let solid: Vec<String> = d.kinds.iter().filter(|k| k.solid).map(|k| key(k.id)).collect();
+        if !solid.is_empty() {
+            o["solid"] = solid.into();
+        }
+        if d.square() {
+            o["cell_size"] = json!([d.right[0], d.down[1]]);
+        } else {
+            o["one_right"] = json!(d.right);
+            o["one_down"] = json!(d.down);
+        }
+        Some(o)
     }
 
     pub fn reached(&self) -> Map<String, Value> {
@@ -522,10 +564,16 @@ impl Session {
         let mut o = Map::new();
         let mut at = STATE as usize;
         for s in &p.states {
-            if old[at] != new[at] {
+            if old[at] != new[at] && !ir::made(&s.name) {
                 o.insert(s.name.clone(), json!([p.show(s.ty.kind, old[at]), p.show(s.ty.kind, new[at])]));
             }
             at += 1;
+        }
+        for d in &p.cameras {
+            let [a, b] = [old, new].map(|m| [0, 1].map(|k| m[STATE as usize + d.at + k]));
+            if a != b {
+                o.insert(d.name.clone(), json!([{ "x": a[0], "y": a[1] }, { "x": b[0], "y": b[1] }]));
+            }
         }
         for a in p.arrays.iter().filter(|a| !a.konst) {
             let n = a.init.len();
@@ -558,7 +606,7 @@ fn places(p: &Program, s: &str) -> Result<Vec<(usize, i64, String)>, String> {
             Some((n, i)) => (n.trim(), Some(i.trim().parse::<usize>().map_err(|_| format!("`{k}`: 첨자는 수여야 함"))?)),
             None => (k, None),
         };
-        let (at, ty) = match (p.states.iter().position(|d| d.name == name), p.arrays.iter().position(|d| !d.konst && d.name == name), i) {
+        let (at, ty) = match (p.states.iter().position(|d| d.name == name && !ir::made(name)), p.arrays.iter().position(|d| !d.konst && d.name == name), i) {
             (Some(n), _, None) => (STATE as usize + n, p.states[n].ty),
             (_, Some(n), Some(i)) if i < p.arrays[n].init.len() => {
                 let before: usize = p.arrays[..n].iter().filter(|d| !d.konst).map(|d| d.init.len()).sum();

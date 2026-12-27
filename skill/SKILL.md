@@ -24,11 +24,12 @@ description: 자연어 요청으로 2D 게임을 만들거나 고칠 때 쓴다.
    - 재미, 느낌, 예쁨 → `manual`
    - 규칙이 `src/` 의 fn을 부르면 그 fn의 버그까지 믿게 된다. 짧은 조건은 규칙에 그대로 풀어 적는다.
 3. **코드**: `src/` 를 쓴다.
+   - 세계가 화면보다 크면 `camera`, 바닥과 벽은 `tiles`, 앞뒤로 겹치면 `sorted`, 움직이는 그림은 `anim` 으로 쓴다(LANGUAGE.md 의 "보이는 것"). **카메라를 빼는 식, 타일을 도는 반복문, 장 번호를 세는 state 를 직접 만들지 않는다.** 벽은 `solid(층, x, y, 폭, 높이)` 로 묻고, 판정을 장에 맞출 때는 `look.fresh and look.frame == 2` 를 쓴다.
    - 그림은 작으면 `sprite` 에 글자로 직접 찍는다. 받은 그림 파일은 프로젝트 안(`raw/`)에 두고 `moru art raw/파일.png -o 이름 --size 16x16` 으로 정리해서 넣고(프로젝트 밖의 파일은 사람이 터미널에서 허락해야 읽는다), `moru shot` 으로 게임 안에서 본다.
 4. **고치기**: `moru check --fast --json` 을 고칠 때마다 돌린다(보통 1초 안). 통과하면 `moru check`.
 5. **직접 해 보기**: `game_start` 같은 moru 도구(MCP)가 있으면 게임을 켜 둔 채 해 본다.
    - 긴 구간은 `game_step` 에 `until` 을 붙여 한 번에 간다: `input: "Right*600", until: "hp < 3 or mode == Mode.Over"`. 움직임은 `game_shot` 의 `last: 8` 로 연속 장면을 본다.
-   - 왜 그렇게 되었는지는 짐작하지 말고 `game_events` 에 묻는다. 체력이 줄어든 틱, 그 줄, 그 조건, 그때 닿은 적까지 엔진이 답한다. 화면에서 이상한 것을 보면 `game_inspect` 에 그 점의 `x`, `y` 나 `foes[2]` 를 준다.
+   - 왜 그렇게 되었는지는 짐작하지 말고 `game_events` 에 묻는다. 체력이 줄어든 틱, 그 줄, 그 조건, 그때 닿은 적까지 엔진이 답한다. 화면에서 이상한 것을 보면 `game_inspect` 에 그 점의 `x`, `y` 나 `foes[2]`, `look` 을 준다. 맵 이름을 주면 칸의 크기와 막힌 칸을 알려 준다.
    - 한 판을 마치면 `game_metrics` 를 본다. `look_here` 가 먼저 살펴볼 곳이고, `game_save_trace` 도 같은 것을 알려 준다. 눌러도 반응 없는 키(no_effect), 살아 있는데 보이지 않는 것(alive_but_unseen. outside 는 화면 밖이라 흔하고, not_drawn 과 covered 를 먼저 본다), 바뀌었는데 화면이 그대로인 순간(changed_but_screen_same), 목표에 오래 가까워지지 않은 것(ticks_since_best)은 살펴볼 곳이다. 일부러 그런 것일 수도 있으니 화면과 코드로 확인하고 말한다.
    - 이상하면 `game_goto` 로 그 직전으로 가서 원인을 찾는다. 고친 뒤에는 `game_start` 의 `again` 으로 **같은 입력**을 새 코드에서 다시 돌리고, `game_compare` 로 옛 게임과 견주어 고치려던 것만 달라졌는지 확인한다.
    - 자주 셀 일은 프로젝트의 `qa.json` 에 이름을 붙인다: `{"names": {"맞음": "hp down", "끝남": "mode -> Over"}, "pairs": [{"after": "hp down", "expect": "sound hurt", "within": 0}]}`. 검수에는 쓰이지 않는다.
@@ -71,8 +72,8 @@ for r in rocks { for b in bullets {
 // 움직이면서 화면 밖이면 제거: 먼저 확인하고 움직인다
 for b in bullets { if b.y < 0 { kill b } else { b.y -= 5 } }
 
-// 맵과 부딪히는 이동: 옮긴 자리가 비었을 때만 옮긴다
-if fits(x + vx, y) { x += vx } else { vx = 0 }
+// 맵과 부딪히는 이동: 옮긴 자리가 비었을 때만 옮긴다. 축마다 따로 하면 벽을 타고 미끄러진다. 맵 밖도 막혀 있다
+if not solid(ground, x + vx, y, 10, 6) { x += vx } else { vx = 0 }
 
 // 잠깐의 무적, 재장전: 0까지 내려가는 카운터
 if reload > 0 { reload -= 1 } else if held(Key.A) { reload = 12 }

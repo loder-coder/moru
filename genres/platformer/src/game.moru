@@ -29,7 +29,8 @@ state {
   pull: int[0 to 3] = 0          // 중력은 네 틱에 한 번
   ground: bool = false
   left: bool = false
-  run: int[0 to 16] = 0          // 0 이면 서 있다. 달리면 1~16을 돈다
+  run: bool = false
+  look: hero = hero.fall
   falls: int[0 to 99] = 0
 }
 
@@ -37,21 +38,28 @@ sprite stand { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." 
 sprite run0 { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "..OOOOOO.." "..OOOOOO.." "..OOOOOOP." "..OOOOOO.." "...NNNN..." "..NN..NN.." "..N....N.." ".N......N." ".K......K." }
 sprite run1 { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "..OOOOOO.." "..OOOOOO.." ".POOOOOO.." "..OOOOOO.." "...NNNN..." "....NN...." "....NN...." "....NN...." "....KK...." }
 sprite leap { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "P.OOOOOO.P" "..OOOOOO.." "..OOOOOO.." "..OOOOOO.." "...NNNNN.." "..NN...NN." "..K.....K." ".........." ".........." }
+sprite soil { "GGGGGGGGGGGGGGGG" "GGGGGGGGGGGGGGGG" "GGGGGGGGGGGGGGGG" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" }
+sprite plank { "YYYYYYYYYYYYYYYY" "YYYYYYYYYYYYYYYY" "YYYYYYYYYYYYYYYY" "YYYYYYYYYYYYYYYY" "................" "................" "................" "................" "................" "................" "................" "................" "................" "................" "................" "................" }
+sprite flag { "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." }
+
+anim hero when mode == Mode.Play { idle = stand  dash = [run0, run1] every 8  fall = leap }
+
+tiles land = level size T { '#' = soil solid  '=' = plank  'F' = flag }
+
+camera view { follow: (x + HW / 2, 60)  bounds: (0, 0, W, 120) }
+
 sound jump { freq: 300, slide: 320, ms: 110, volume: 25 }
 
-fn at(px: int[0 to W - 1], py: int[0 to 127], what: int[0 to 1]) -> bool =
-  if what == 0 then level[px / T, py / T] == '#' else level[px / T, py / T] == '='
-fn free(px: int[0 to W - HW], py: int[0 to LOW]) -> bool =
-  not at(px, py, 0) and not at(px + HW - 1, py, 0) and not at(px, py + HH - 1, 0) and not at(px + HW - 1, py + HH - 1, 0)
+fn plank_at(px: int[0 to W - 1], py: int[0 to 127]) -> bool = level[px / T, py / T] == '='
+fn free(px: int[0 to W - HW], py: int[0 to LOW]) -> bool = not solid(land, px, py, HW, HH)
 // 발이 (py + HH) 줄로 내려설 때 발판의 윗면에 닿는가
 fn lands(px: int[0 to W - HW], py: int[0 to LOW - 1]) -> bool =
-  (py + HH) % T == 0 and (at(px, py + HH, 1) or at(px + HW - 1, py + HH, 1))
+  (py + HH) % T == 0 and (plank_at(px, py + HH) or plank_at(px + HW - 1, py + HH))
 
 system walk when mode == Mode.Play writes x, left, run {
-  var going: bool = false
-  if held(Key.Left) and x > 0 { left = true  going = true  if free(x - 1, y) { x -= 1 } }
-  if held(Key.Right) and x < W - HW { left = false  going = true  if free(x + 1, y) { x += 1 } }
-  run = if going then run % 16 + 1 else 0
+  run = false
+  if held(Key.Left) and x > 0 { left = true  run = true  if free(x - 1, y) { x -= 1 } }
+  if held(Key.Right) and x < W - HW { left = false  run = true  if free(x + 1, y) { x += 1 } }
 }
 
 system leap_up when mode == Mode.Play and ground and pressed(Key.A) writes vy, ground, pull {
@@ -61,7 +69,7 @@ system leap_up when mode == Mode.Play and ground and pressed(Key.A) writes vy, g
   play jump
 }
 
-system fall when mode == Mode.Play writes x, y, vy, pull, ground, falls {
+system fall when mode == Mode.Play writes x, y, vy, pull, ground, falls, look {
   pull = (pull + 1) % 4
   if pull == 0 and vy < 5 { vy += 1 }
   for i in 1 to 6 {
@@ -70,25 +78,21 @@ system fall when mode == Mode.Play writes x, y, vy, pull, ground, falls {
       if y < LOW and free(x, min(y + 1, LOW)) and not lands(x, min(y, LOW - 1)) { y += 1  ground = false } else { vy = 1  ground = true }
     }
   }
-  if y == LOW { x = 24  y = 82  vy = 0  ground = false  falls = min(falls + 1, 99) }
+  if y == LOW { x = 24  y = 82  vy = 0  ground = false  falls = min(falls + 1, 99)  blink look for 40 }
 }
+
+system pose when mode == Mode.Play writes look { look = if not ground then hero.fall else if run then hero.dash else hero.idle }
 
 system finish when mode == Mode.Play writes mode { if level[(x + HW / 2) / T, (y + HH / 2) / T] == 'F' { mode = Mode.Clear } }
 
-tick { walk leap_up fall finish }
+tick { walk leap_up fall pose finish }
 
 draw {
   background(#sky)
-  let cx = clamp(x + HW / 2 - 80, 0, W - 160)
-  for i in 0 to 9 { circle(i * 64 - cx / 2, 100, 26, #teal) }        // 뒷산은 절반만 움직인다
-  for ty in 0 to 7 { for tx in 0 to 39 {
-    if level[tx, ty] == '#' { rect(tx * T - cx, ty * T, T, T, #brown)  rect(tx * T - cx, ty * T, T, 3, #green) }
-    if level[tx, ty] == '=' { rect(tx * T - cx, ty * T, T, 4, #yellow) }
-    if level[tx, ty] == 'F' { rect(tx * T - cx + 4, ty * T - 8, 2, 24, #white)  rect(tx * T - cx + 6, ty * T - 8, 8, 6, #red) }
-  } }
-  if not ground { image(leap, x - cx, y, left) }
-  else if run == 0 { image(stand, x - cx, y, left) }
-  else if run <= 8 { image(run0, x - cx, y, left) }
-  else { image(run1, x - cx, y, left) }
+  in view by 1/2 { for i in 0 to 9 { circle(i * 64, 100, 26, #teal) } }        // 뒷산은 절반만 움직인다
+  in view {
+    tiles(land)
+    image(look, x, y, left)
+  }
   if mode == Mode.Clear { centered(40, #white, "도착", 2) }
 }

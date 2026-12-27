@@ -108,12 +108,17 @@ fn back(p: &Path) -> String {
     p.to_str().unwrap().replace('/', "\\")
 }
 
-/// 파일을 가리키는 심볼릭 링크. Windows 에서는 권한이 필요해 못 만들 수 있다
-fn file_link(at: &Path, to: &Path) -> bool {
+/// 심볼릭 링크. Windows 에서는 관리자 권한이나 개발자 모드가 있어야 만들 수 있다.
+/// 만들 수 없으면 건너뛰되, MORU_NEED_SYMLINK 가 있으면(CI) 건너뛰지 않고 실패한다
+fn symlink(at: &Path, to: &Path) -> bool {
     #[cfg(windows)]
-    let r = std::os::windows::fs::symlink_file(to, at);
+    let r = if to.is_dir() { std::os::windows::fs::symlink_dir(to, at) } else { std::os::windows::fs::symlink_file(to, at) };
     #[cfg(unix)]
     let r = std::os::unix::fs::symlink(to, at);
+    if let Err(e) = &r {
+        assert!(std::env::var_os("MORU_NEED_SYMLINK").is_none(), "심볼릭 링크 시험을 건너뛸 수 없는 곳인데 만들지 못함: {e}");
+        println!("건너뜀: 이 컴퓨터에서는 심볼릭 링크를 만들 권한이 없음 ({e})");
+    }
     r.is_ok()
 }
 
@@ -237,14 +242,72 @@ fn writing_never_goes_through_a_link() {
     let r = p.tools(&[import("a")]);
     assert!(r[0].0, "{r:?}");
     p.safe("하드 링크");
-    if file_link(&p.project().join("art/b.png"), &p.outside().join("secret.png")) {
-        p.tools(&[import("b")]);
-        p.safe("심볼릭 링크");
-    } else {
-        println!("건너뜀: 이 컴퓨터에서는 파일 심볼릭 링크를 만들 권한이 없음");
-    }
+    // 폴더를 가리키는 링크가 파일의 자리에 있어도 그 폴더에 쓰지 않는다
+    link(&p.project().join("art/c.png"), &p.outside());
+    p.tools(&[import("c")]);
+    p.safe("파일 자리의 정션");
+    let _ = std::fs::remove_dir(p.project().join("art/c.png"));
     let left: Vec<_> = std::fs::read_dir(p.project().join("art")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".tmp")).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// 진짜 심볼릭 링크로 같은 공격을 한다: 파일과 폴더, 읽기와 쓰기.
+#[test]
+fn symlinks_do_not_lead_outside() {
+    let p = Place::new("symlink");
+    let (dir, out) = (p.project(), p.outside());
+    if !symlink(&dir.join("raw/file.png"), &out.join("secret.png")) {
+        return;
+    }
+    let import = |file: &str, name: &str| ("art_import", json!({ "file": file, "name": name, "source": "사람", "license": "CC0", "replace": true }));
+    assert!(symlink(&dir.join("raw/dir"), &out));
+    std::fs::create_dir(dir.join("art")).unwrap();
+    assert!(symlink(&dir.join("art/b.png"), &out.join("secret.png")));
+    let r = p.tools(&[import("raw/file.png", "x"), import("raw/dir/secret.png", "x"), import("raw/hero.png", "b")]);
+    assert!(r[..2].iter().all(|r| !r.0 && r.1.contains("밖을 가리키는 링크")), "{r:?}");
+    p.safe("심볼릭 링크");
+    // 쓰기가 되었으면 링크가 있던 자리는 이제 보통 파일이다
+    assert!(r[2].0 == std::fs::symlink_metadata(dir.join("art/b.png")).unwrap().is_file(), "{r:?}");
+    let _ = std::fs::remove_file(dir.join("art/b.png"));
+    std::fs::remove_dir_all(dir.join("art")).unwrap();
+    assert!(symlink(&dir.join("art"), &out));
+    let r = p.tools(&[import("raw/hero.png", "secret"), ("art_check", json!({}))]);
+    assert!(r.iter().all(|r| !r.0 && r.1.contains("밖을 가리키는 링크")), "{r:?}");
+    p.safe("폴더 심볼릭 링크");
+    #[cfg(unix)]
+    std::fs::remove_file(dir.join("art")).unwrap();
+}
+
+/// 쓰는 도중에 죽여도 파일은 옛것이거나 새것이다. 반쯤 쓴 것은 없다.
+#[test]
+fn killed_while_writing_leaves_a_whole_file() {
+    let p = Place::new("kill");
+    std::fs::write(p.project().join("raw/other.png"), png(250)).unwrap();
+    let import = |file: &str| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "art_import", "arguments": { "file": file, "name": "x", "source": file, "license": "CC0", "replace": true } } });
+    let at = |f: &str| p.project().join("art").join(f);
+    let made = |file: &str| {
+        assert!(p.tools(&[("art_import", import(file)["params"]["arguments"].clone())])[0].0);
+        std::fs::read(at("x.png")).unwrap()
+    };
+    let whole = [made("raw/hero.png"), made("raw/other.png")];
+    assert_ne!(whole[0], whole[1]);
+    let mut seen = [0; 2];
+    for i in 0..24 {
+        let mut c = Command::new(exe()).arg("mcp").arg(p.project()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut to = c.stdin.take().unwrap();
+        for k in 0..400 {
+            let _ = writeln!(to, "{}", import(["raw/hero.png", "raw/other.png"][k % 2]));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20 + i * 7));
+        c.kill().unwrap();
+        c.wait().unwrap();
+        let now = std::fs::read(at("x.png")).unwrap();
+        seen[whole.iter().position(|w| *w == now).expect("반쯤 쓴 그림")] += 1;
+        let l: Value = serde_json::from_slice(&std::fs::read(at("assets.json")).unwrap()).expect("반쯤 쓴 대장");
+        assert!(l["x.png"]["license"] == "CC0", "{l}");
+    }
+    println!("24번 죽임: 첫 그림 {}번, 둘째 그림 {}번 남음", seen[0], seen[1]);
+    p.safe("쓰다가 죽이기");
 }
 
 /// 명령줄: 밖의 파일은 사람이 터미널에서 허락해야 하고, 다른 종류의 파일은 덮어쓰지 않는다.

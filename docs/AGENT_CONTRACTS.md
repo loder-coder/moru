@@ -48,7 +48,7 @@
 | designer | 요청 | `gdd`, `spec` | `check` (의도마다 검증 수단) | 아니오 |
 | art-director | `gdd` | `art-bible`, `palette` | `exists` | 아니오 |
 | pixel-artist | `art-bible`, `palette` | `sprite`, `tileset` | `art_clean`, `palette`, `size` | 아니오 |
-| animator | `sprite` | `animation` | `size`, `palette` | 프레임 검사(단위 3에서 만든다) |
+| animator | `sprite` | `animation` | `size`, `palette` | 프레임 검사(클립의 크기와 장 수는 `moru check`가 본다. 보기 좋은지는 사람이) |
 | vfx-artist | `art-bible`, `code` | `vfx` | `check`, `replay` | 아니오 |
 | engineer | `spec` | `code` | `check` | 아니오 |
 | level-designer | `spec`, `tileset` | `map` | `goal` | 아니오 |

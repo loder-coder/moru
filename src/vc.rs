@@ -688,7 +688,7 @@ impl<'a> Vc<'a> {
             V::B(f) => truth(f, &lin).into(),
         };
         let (mut before, mut now, mut local, mut input) = (JMap::new(), JMap::new(), JMap::new(), JMap::new());
-        for (i, s) in self.p.states.iter().enumerate() {
+        for (i, s) in self.p.states.iter().enumerate().filter(|s| !made(&s.1.name)) {
             let (a, b) = (&self.old.st[i], &w.g.st[i]);
             if relevant(a) || relevant(b) || a != b {
                 before.insert(s.name.clone(), show(s.ty.kind, a));
@@ -734,7 +734,7 @@ impl<'a> Vc<'a> {
                     Slot::E(e) => {
                         let mut o = JMap::new();
                         o.insert("alive".into(), truth(&e.alive, &lin).into());
-                        for (v, d) in e.f.iter().zip(&self.p.pools[e.pool].fields) {
+                        for (v, d) in e.f.iter().zip(&self.p.pools[e.pool].fields).filter(|x| !made(&x.1 .0)) {
                             o.insert(d.0.clone(), show(d.1.kind, v));
                         }
                         local.insert(l.name.clone(), o.into());
@@ -1812,6 +1812,13 @@ impl<'a> Vc<'a> {
                 self.leave(w);
             }
             S::Play(_) | S::Music(_) => {}
+            // 묶음은 어떻게 그리는가만 바꾼다. 안의 문장은 바깥에 있을 때와 똑같이 돈다
+            S::Scope(_, es, body) => {
+                for e in es {
+                    self.ev(w, e);
+                }
+                self.block(w, body);
+            }
             S::Draw(_, es, parts) => {
                 for e in es {
                     self.ev(w, e);
@@ -1993,7 +2000,7 @@ impl<'a> Vc<'a> {
                     self.mods(b, locals, m, inner);
                 }
                 S::Match(_, arms) => arms.iter().for_each(|a| self.mods(&a.1, locals, m, inner)),
-                S::ForPool { body, .. } | S::ForRange { body, .. } => self.mods(body, locals, m, inner),
+                S::ForPool { body, .. } | S::ForRange { body, .. } | S::Scope(_, _, body) => self.mods(body, locals, m, inner),
                 S::Spawn(p, _, els) => {
                     m.cnts.insert(*p);
                     self.mods(els, locals, m, inner);

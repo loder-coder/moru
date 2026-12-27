@@ -20,6 +20,7 @@ pub mod play;
 pub mod project;
 pub mod render;
 pub mod scaffold;
+pub mod scene;
 pub mod session;
 pub mod sim;
 pub mod snap;

@@ -170,7 +170,8 @@ pub fn load(path: &Path, shown: &str, most: u64) -> Result<Vec<u8>, String> {
     }
 }
 
-/// 새 파일을 만들어 이름을 바꿔 끼운다. 링크를 따라가 쓰지 않는다
+/// 새 파일을 만들어 이름을 바꿔 끼운다. 링크를 따라가 쓰지 않는다.
+/// 이름을 바꾸기 전에 내용을 디스크로 내린다. 그러지 않으면 정전 뒤에 이름만 바뀌고 내용은 빈 파일이 남을 수 있다
 pub fn replace(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if fs::symlink_metadata(to).is_ok_and(|m| m.is_dir()) {
         return Err(std::io::Error::other("같은 이름의 폴더가 있음"));
@@ -178,7 +179,7 @@ pub fn replace(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let tmp = to.with_file_name(format!(".moru-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|_| fs::rename(&tmp, to));
+    let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all())).and_then(|_| fs::rename(&tmp, to));
     if made.is_err() {
         let _ = fs::remove_file(&tmp);
     }

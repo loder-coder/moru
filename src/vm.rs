@@ -5,6 +5,7 @@ use crate::code::*;
 use crate::diag::Loc;
 use crate::ir::Draw;
 use crate::render::Canvas;
+use crate::scene::{Paint, Scene, Whence};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
@@ -32,6 +33,7 @@ pub struct Vm<'c> {
     /// 지금 흐르는 배경 음악
     pub music: Option<u16>,
     text: String,
+    scene: Scene,
     checked: bool,
     /// 규칙의 전제가 참이었던 적이 있는가
     pub seen: Vec<bool>,
@@ -63,7 +65,8 @@ pub enum What {
     Clear(u16),
     Sound(u16),
     Music(Option<u16>),
-    Draw(Draw, [i64; 5], String),
+    /// 칠한 순서대로. 정렬 묶음 안이면 그린 순서와 다르다
+    Draw(Box<Paint>),
 }
 
 type Res<T> = Result<T, Violation>;
@@ -73,7 +76,7 @@ impl<'c> Vm<'c> {
     pub fn new(c: &'c Code, seed: i64, checked: bool) -> Vm<'c> {
         let mut mem = c.init.clone();
         mem[RNG] = seed;
-        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], music: None, text: String::new(), checked, seen: vec![false; c.rules.len()], watch: None }
+        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], music: None, text: String::new(), scene: Scene::default(), checked, seen: vec![false; c.rules.len()], watch: None }
     }
 
     /// 꺼도 남는 값들
@@ -96,6 +99,11 @@ impl<'c> Vm<'c> {
             self.rules("start", Loc::default(), false)?;
         }
         Ok(())
+    }
+
+    /// 값을 바꿔 넣은 뒤에 부른다: 카메라가 그 상태에서 있어야 할 자리로 간다
+    pub fn settle(&mut self) -> Res<()> {
+        self.unit(self.c.settle, "start")
     }
 
     pub fn tick(&mut self, i: Input) -> Res<()> {
@@ -151,6 +159,7 @@ impl<'c> Vm<'c> {
     }
 
     pub fn draw(&mut self, canvas: &mut Canvas) -> Res<()> {
+        self.scene.open(canvas);
         self.run(self.c.draw, Some(canvas)).map(|_| ())
     }
 
@@ -328,10 +337,24 @@ impl<'c> Vm<'c> {
                     if let Some(cv) = canvas.as_deref_mut() {
                         let mut a = [0i64; 5];
                         a.iter_mut().enumerate().for_each(|(i, x)| *x = self.regs.get(fp + base as usize + i).copied().unwrap_or(0));
-                        seen!(What::Draw(d, a, self.text.clone()));
-                        cv.command(d, &a, &self.text, &c.sprites);
+                        let from = if WATCH { Some(self.whence(pc, fp, &stack)) } else { None };
+                        match d {
+                            Draw::Tiles(i) => self.scene.tiles(cv, &c.sprites, &c.layers[i], i as u16, &self.mem, [a[0], a[1]], from, self.watch.as_mut()),
+                            _ => self.scene.put(cv, &c.sprites, d, a, &self.text, from, self.watch.as_mut()),
+                        }
                     }
                     self.text.clear();
+                }
+                I::Begin(s, base) => {
+                    if canvas.is_some() {
+                        let v = |i: usize| self.regs.get(fp + base as usize + i).copied().unwrap_or(0);
+                        self.scene.begin(s, [v(0), v(1)]);
+                    }
+                }
+                I::End => {
+                    if let Some(cv) = canvas.as_deref_mut() {
+                        self.scene.end(cv, &c.sprites, self.watch.as_mut());
+                    }
                 }
                 I::Check(a, s) => {
                     if r!(a) == 0 {
@@ -360,6 +383,11 @@ impl<'c> Vm<'c> {
         if matches!(what, What::Set(_, a, b) if a == b) {
             return;
         }
+        let (lines, near) = self.whence(pc, fp, stack);
+        self.watch.as_mut().unwrap().push(Seen { what, lines, near });
+    }
+
+    fn whence(&self, pc: usize, fp: usize, stack: &[(usize, usize)]) -> Whence {
         let (mut lines, mut near) = (vec![], vec![]);
         for (pc, fp) in std::iter::once(&(pc, fp)).chain(stack.iter().rev()) {
             let i = self.c.lines.partition_point(|l| (l.at as usize) < *pc);
@@ -375,7 +403,7 @@ impl<'c> Vm<'c> {
                 }
             }
         }
-        self.watch.as_mut().unwrap().push(Seen { what, lines, near });
+        (lines, near)
     }
 
     fn broken(&self, s: u32, stack: &[(usize, usize)]) -> Violation {

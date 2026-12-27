@@ -104,8 +104,14 @@ pub fn dump(p: &Program, c: &Code, mem: &[i64]) -> Value {
     let mut o = Map::new();
     let mut at = 5;
     for s in &p.states {
-        o.insert(s.name.clone(), p.show(s.ty.kind, mem[at]));
+        if shown(&s.name) {
+            o.insert(s.name.clone(), p.show(s.ty.kind, mem[at]));
+        }
         at += 1;
+    }
+    // 화면의 점과 세계의 자리를 잇는 데 필요하다: 세계 = 화면 + 이 값
+    for d in &p.cameras {
+        o.insert(d.name.clone(), json!({ "x": mem[STATE as usize + d.at], "y": mem[STATE as usize + d.at + 1] }));
     }
     for a in p.arrays.iter().filter(|a| !a.konst) {
         let v = &mem[at..at + a.init.len()];
@@ -130,7 +136,7 @@ pub fn dump(p: &Program, c: &Code, mem: &[i64]) -> Value {
             if mem[b] != 0 {
                 let mut e = Map::new();
                 e.insert("id".into(), i.into());
-                for (j, f) in d.fields.iter().enumerate() {
+                for (j, f) in d.fields.iter().enumerate().filter(|f| shown(&f.1 .0)) {
                     e.insert(f.0.clone(), p.show(f.1.kind, mem[b + 1 + j]));
                 }
                 v.push(Value::from(e));
@@ -340,7 +346,7 @@ const CELLS: usize = 6000;
 /// 상태를 거칠게 나눈 칸. 큰 수는 16칸, 작은 수는 4칸으로 본다.
 fn cell(p: &Program, mem: &[i64], score: i64) -> u64 {
     let mut h = score as u64 ^ 0x9E37_79B9;
-    for (i, s) in p.states.iter().enumerate() {
+    for (i, s) in p.states.iter().enumerate().filter(|s| !made(&s.1.name) && p.anim(s.1.ty.kind).is_none()) {
         let (v, n) = (mem[STATE as usize + i], s.ty.hi - s.ty.lo + 1);
         let b = match s.ty.kind {
             Kind::Int if n > 256 => (v - s.ty.lo) * 16 / n,

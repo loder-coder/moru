@@ -177,7 +177,7 @@ const TOOLS: &[Tool] = &[
         about: "지금 순간을 들여다본다. what 이면 그것의 값, 화면의 어디에 그려져 있는지(가려졌거나 화면 밖이면 그렇다고), 최근에 겪은 일. x, y 이면 그 점의 색과 그 점을 칠한 것들을 위에서부터 (game_shot 에서 이상한 것을 보았을 때). 둘 다 없으면 화면을 이루는 것들의 목록",
         reads: true,
         args: &[
-            ("what", Text(200), "foes[2], foes, hp, board", false),
+            ("what", Text(200), "foes[2], foes, hp, board, 맵과 타일 층(칸의 크기, 막힌 칸)", false),
             ("x", Int(0, 1919), "화면의 점 (그림의 좌표를 배율로 나눈 것)", false),
             ("y", Int(0, 1079), "화면의 점", false),
             GAME,
@@ -402,7 +402,7 @@ impl Server {
             "screen": [s.c.w, s.c.h],
             "ticks_per_second": s.c.fps,
             "keys": keys.iter().map(|k| (ir::KEYS[*k as usize].to_string(), Value::from(HUMAN[*k as usize]))).collect::<Map<_, _>>(),
-            "maps": p.maps.iter().map(|m| (m.name.clone(), json!([m.w, m.h]))).collect::<Map<_, _>>(),
+            "maps": p.maps.iter().filter(|m| !crate::ir::made(&m.name)).map(|m| (m.name.clone(), json!([m.w, m.h]))).collect::<Map<_, _>>(),
             "mouse": mouse,
             "goals": p.goals.iter().map(|g| (g.name.clone(), Value::from(g.text.clone()))).collect::<Map<_, _>>(),
             "tick": s.tick(),

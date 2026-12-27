@@ -140,7 +140,12 @@ impl Mutator {
     }
 
     fn program(&mut self, p: &mut Program) {
-        self.block(&mut p.start.stmts);
+        // 엔진이 만든 것은 게임의 흠이 아니다. start 의 끝에는 카메라마다 자리를 잡는 문장이 하나씩 붙어 있다
+        let mut own = std::mem::take(&mut p.start.stmts);
+        let settle = own.split_off(own.len() - p.cameras.len());
+        self.block(&mut own);
+        own.extend(settle);
+        p.start.stmts = own;
         for i in 0..p.fns.len() {
             if self.enter(At::Fn(i)) {
                 self.expr(&mut p.fns[i].body);
@@ -152,7 +157,7 @@ impl Mutator {
             }
         }
         for i in 0..p.systems.len() {
-            if self.enter(At::System(i)) {
+            if !made(&p.systems[i].name) && self.enter(At::System(i)) {
                 self.block(&mut p.systems[i].body.stmts);
             }
         }

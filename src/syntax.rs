@@ -1,6 +1,7 @@
 //! 구문: 글자 → 토큰 → AST. 줄바꿈과 들여쓰기는 의미가 없다.
 
 use crate::diag::{Diag, Loc};
+use crate::ir::{Scope, Uses};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -129,6 +130,8 @@ pub enum X {
     Color(String),
     Name(String),
     Field(String, String),
+    /// 풀 원소의 애니메이션에서 읽는 것: `f.look.frame`
+    Sub(String, String, String),
     Index(String, Vec<Ex>),
     Call(String, Vec<Ex>),
     Bin(&'static str, Box<Ex>, Box<Ex>),
@@ -180,6 +183,22 @@ pub enum SX {
     /// stop music
     Hush,
     Draw(String, Vec<Arg>),
+    /// sorted, depth, layer: 뜻, 값, 안의 문장들
+    Scope(Scope, Vec<Ex>, Vec<Stm>),
+    /// in 카메라 by 배율 { }: 축마다 (분자, 분모)
+    In(String, Vec<(Ex, Ex)>, Vec<Stm>),
+    /// 애니메이션을 가진 것에 하는 일
+    Effect(Ex, EffectX),
+}
+
+#[derive(Clone, Debug)]
+pub enum EffectX {
+    /// 처음부터 다시
+    Restart,
+    /// 색, 틱
+    Flash(Ex, Ex),
+    /// 틱
+    Blink(Ex),
 }
 
 #[derive(Clone, Debug)]
@@ -224,6 +243,61 @@ pub enum RuleX {
 pub type Names = Vec<(String, Loc)>;
 
 #[derive(Clone, Debug)]
+pub struct AnimX {
+    pub name: String,
+    /// 이 조건이 참인 틱에만 장이 넘어간다
+    pub when: Option<Ex>,
+    pub clips: Vec<ClipX>,
+    pub text: String,
+}
+#[derive(Clone, Debug)]
+pub struct ClipX {
+    pub name: String,
+    pub loc: Loc,
+    pub from: FromX,
+    /// 장마다 머무는 틱. 비었으면 8, 하나면 모든 장이 같다
+    pub every: Vec<Ex>,
+    pub once: bool,
+}
+#[derive(Clone, Debug)]
+pub enum FromX {
+    Sprites(Names),
+    /// 앞에서 적은 클립을 좌우로 뒤집은 것
+    Flip(String, Loc),
+    /// art/ 의 파일, 첫 장의 자리, 오른쪽으로 이어진 장의 수
+    Strip(String, Vec<Ex>, Ex),
+}
+
+#[derive(Clone, Debug)]
+pub struct TilesX {
+    pub name: String,
+    pub grid: (String, Loc),
+    /// 배열이면 한 줄의 칸 수
+    pub wide: Option<Ex>,
+    /// 오른쪽으로 한 칸, 아래로 한 칸 갔을 때의 거리
+    pub right: Vec<Ex>,
+    pub down: Vec<Ex>,
+    /// 칸의 글자나 값들, 그림들, 막힌 칸인가
+    pub kinds: Vec<KindX>,
+    pub text: String,
+}
+/// 칸의 글자나 값들, 그림들, 막혔는가
+pub type KindX = (Vec<Ex>, Vec<(PicX, Loc)>, bool);
+#[derive(Clone, Debug)]
+pub enum PicX {
+    Name(String),
+    Color(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct CameraX {
+    pub name: String,
+    /// 항목마다 값 한 묶음
+    pub fields: Vec<(String, Loc, Vec<Ex>)>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
 pub enum Item {
     Game {
         title: String,
@@ -246,6 +320,9 @@ pub enum Item {
     Picture(String, String, Vec<Ex>),
     Sound(String, Vec<(String, Ex)>),
     Music(String, Vec<(String, Note)>),
+    Camera(CameraX),
+    Tiles(TilesX),
+    Anim(AnimX),
     Fn {
         name: String,
         params: Vec<Param>,
@@ -301,6 +378,8 @@ pub enum Item {
 pub struct Parser {
     t: Vec<(Tok, Loc)>,
     i: usize,
+    /// src 가 애니메이션에 쓰는 것들
+    pub uses: Uses,
 }
 
 type P<T> = Result<T, Diag>;
@@ -311,12 +390,13 @@ const RESERVED: &[&str] = &[
     "false", "rand", "any", "old", "when", "writes", "int", "bool",
 ];
 
+const LATER: [&str; 3] = ["anim", "camera", "tiles"];
 const CMP: [&str; 6] = ["==", "!=", "<=", ">=", "<", ">"];
-const DRAW: [&str; 8] = ["background", "rect", "circle", "line", "image", "text", "centered", "frame"];
+const DRAW: [&str; 9] = ["tiles", "background", "rect", "circle", "line", "image", "text", "centered", "frame"];
 
 impl Parser {
     pub fn new(t: Vec<(Tok, Loc)>) -> Parser {
-        Parser { t, i: 0 }
+        Parser { t, i: 0, uses: Uses::default() }
     }
     fn peek(&self) -> &Tok {
         &self.t[self.i].0
@@ -330,6 +410,10 @@ impl Parser {
             self.i += 1;
         }
         t
+    }
+    /// n칸 뒤의 것. 끝을 넘으면 끝이다
+    fn ahead(&self, n: usize) -> &Tok {
+        &self.t[(self.i + n).min(self.t.len() - 1)].0
     }
     fn is(&self, p: &str) -> bool {
         matches!(self.peek(), Tok::P(q) if *q == p)
@@ -584,6 +668,7 @@ impl Parser {
                         X::Index(n, self.args("]")?)
                     } else if self.eat(".") {
                         match self.next() {
+                            Tok::Id(f) if matches!(*self.ahead(1), Tok::Id(_)) && self.eat(".") => X::Sub(n, f, self.name()?),
                             Tok::Id(f) => X::Field(n, f),
                             _ => return self.fail("필드 이름"),
                         }
@@ -675,7 +760,7 @@ impl Parser {
             }
             "var" => {
                 self.next();
-                if matches!(&self.t[self.i + 1].0, Tok::P("=")) {
+                if matches!(self.ahead(1), Tok::P("=")) {
                     let n = self.name()?;
                     return Err(Diag::new("E002", loc, format!("var `{n}` 에 타입이 없음"))
                         .hint(format!("바뀌는 값은 범위가 계약이다: `var {n}: int[0 to 9] = ..`, `var {n}: bool = false`. 바뀌지 않으면 `let {n} = ..`")));
@@ -773,12 +858,66 @@ impl Parser {
                 self.next();
                 SX::Play(self.name()?)
             }
-            "stop" if matches!(&self.t[self.i + 1].0, Tok::Id(w) if w == "music") => {
+            "stop" if matches!(self.ahead(1), Tok::Id(w) if w == "music") => {
                 self.next();
                 self.next();
                 SX::Hush
             }
-            w if DRAW.contains(&w) && matches!(self.t[self.i + 1].0, Tok::P("(")) => {
+            "in" => {
+                self.next();
+                let n = self.name()?;
+                let mut by = vec![];
+                if self.eat("by") {
+                    if self.eat("(") {
+                        by.push(self.ratio()?);
+                        self.want(",")?;
+                        by.push(self.ratio()?);
+                        self.want(")")?;
+                    } else {
+                        by.push(self.ratio()?);
+                    }
+                }
+                SX::In(n, by, self.block()?)
+            }
+            "sorted" if *self.ahead(1) == Tok::P("{") => {
+                self.next();
+                SX::Scope(Scope::Sorted, vec![], self.block()?)
+            }
+            "depth" | "layer" if self.fresh() => {
+                self.next();
+                let s = if word == "depth" { Scope::Depth } else { Scope::Layer };
+                SX::Scope(s, vec![self.expr()?], self.block()?)
+            }
+            // 게임이 지은 이름과 섞이지 않게, 뒤에 이름이 올 때만 이 뜻이다
+            "restart" | "blink" if matches!(*self.ahead(1), Tok::Id(_)) => {
+                self.next();
+                let of = self.atom()?;
+                if word == "restart" {
+                    SX::Effect(of, EffectX::Restart)
+                } else {
+                    self.want("for")?;
+                    self.uses.blink = true;
+                    SX::Effect(of, EffectX::Blink(self.expr()?))
+                }
+            }
+            "flash" if self.fresh() => {
+                self.next();
+                let from = self.i;
+                if let (Tok::Id(_), Ok(of)) = (self.peek().clone(), self.atom()) {
+                    // `flash 이름 색 for 틱`. 색 자리에 다른 것이 오면 `flash 색 when 조건 { 그림들 }` 이다
+                    if matches!(self.peek(), Tok::Color(_) | Tok::Int(_)) || matches!(self.peek(), Tok::Id(w) if !RESERVED.contains(&w.as_str())) {
+                        let color = self.expr()?;
+                        self.want("for")?;
+                        self.uses.flash = true;
+                        return Ok(Stm { k: SX::Effect(of, EffectX::Flash(color, self.expr()?)), loc });
+                    }
+                }
+                self.i = from;
+                let mut vals = vec![self.expr()?];
+                vals.push(if self.eat("when") { self.expr()? } else { Ex { k: X::Bool(true), loc } });
+                SX::Scope(Scope::Flash, vals, self.block()?)
+            }
+            w if DRAW.contains(&w) && matches!(*self.ahead(1), Tok::P("(")) => {
                 self.next();
                 self.next();
                 let mut v = vec![];
@@ -793,7 +932,8 @@ impl Parser {
             }
             _ => {
                 let target = self.atom()?;
-                if !matches!(target.k, X::Name(_) | X::Field(..) | X::Index(..)) {
+                self.uses.speed |= matches!(&target.k, X::Field(_, p) | X::Sub(_, _, p) if p == "speed");
+                if !matches!(target.k, X::Name(_) | X::Field(..) | X::Sub(..) | X::Index(..)) {
                     return Err(Diag::new("E002", loc, "문장이 아님").hint("동작 호출은 `do 이름(인자)` 로 쓴다"));
                 }
                 for op in ["=", "+=", "-="] {
@@ -806,6 +946,76 @@ impl Parser {
             }
         };
         Ok(Stm { k, loc })
+    }
+
+    /// `1/2` 또는 `2`
+    fn ratio(&mut self) -> P<(Ex, Ex)> {
+        let a = self.atom()?;
+        let loc = a.loc;
+        Ok((a, if self.eat("/") { self.atom()? } else { Ex { k: X::Int(1), loc } }))
+    }
+    /// 값 하나, 또는 `(값, 값, ..)`
+    fn tuple(&mut self) -> P<Vec<Ex>> {
+        let from = self.i;
+        if self.eat("(") {
+            let a = self.expr()?;
+            if self.eat(",") {
+                let mut v = vec![a];
+                v.extend(self.args(")")?);
+                return Ok(v);
+            }
+            self.i = from; // `(a + b) * 2` 처럼 괄호로 시작하는 식
+        }
+        Ok(vec![self.expr()?])
+    }
+
+    /// 뒤에 `=` 가 오면 다음 클립의 이름이다
+    fn word(&mut self, w: &str) -> bool {
+        self.kw(w) && *self.ahead(1) != Tok::P("=") && self.eat(w)
+    }
+    fn clip(&mut self) -> P<ClipX> {
+        let loc = self.loc();
+        let name = self.name()?;
+        self.want("=")?;
+        let l = self.loc();
+        let from = if self.eat("[") {
+            FromX::Sprites(self.idents("]")?)
+        } else if let Tok::Str(_) = self.peek() {
+            let file = self.string()?;
+            self.want("cut")?;
+            self.want("(")?;
+            let cut = self.args(")")?;
+            if cut.len() != 4 {
+                return Err(Diag::new("E002", l, "cut 에는 수 네 개가 필요함").hint("클립 = \"파일.png\" cut (x, y, 폭, 높이) frames 4 — 첫 장의 자리. 나머지는 오른쪽으로 이어진다"));
+            }
+            self.want("frames")?;
+            FromX::Strip(file, cut, self.expr()?)
+        } else if self.kw("flip") && matches!(*self.ahead(1), Tok::Id(_)) && *self.ahead(2) != Tok::P("=") {
+            self.next();
+            let l = self.loc();
+            FromX::Flip(self.name()?, l)
+        } else {
+            FromX::Sprites(vec![(self.name()?, l)])
+        };
+        let mut every = vec![];
+        if self.word("every") {
+            every = if self.eat("[") { self.args("]")? } else { vec![self.expr()?] };
+        }
+        Ok(ClipX { name, loc, from, every, once: self.word("once") })
+    }
+
+    fn pic(&mut self) -> P<(PicX, Loc)> {
+        let loc = self.loc();
+        if let Tok::Color(c) = self.peek().clone() {
+            self.next();
+            return Ok((PicX::Color(c), loc));
+        }
+        Ok((PicX::Name(self.name()?), loc))
+    }
+
+    /// 이 낱말이 문장의 머리말인가. 대입이면 게임이 지은 이름이다: `depth = 3`, `layer[i] += 1`
+    fn fresh(&self) -> bool {
+        !matches!(*self.ahead(1), Tok::P("=" | "+=" | "-=" | "[" | "."))
     }
 
     fn idents(&mut self, close: &str) -> P<Names> {
@@ -841,7 +1051,7 @@ impl Parser {
     /// 보고서와 명세 잠금에 쓰는 정규 문장. 주석과 줄바꿈은 무시하고 띄어쓰기를 고르게 한다.
     fn canon(&self, from: usize) -> String {
         const STEPS: [&str; 7] = ["seed", "press", "hold", "wait", "mouse", "restart", "expect"];
-        let mut p = Parser { t: self.t[from..self.i].to_vec(), i: 0 };
+        let mut p = Parser::new(self.t[from..self.i].to_vec());
         p.t.push((Tok::Eof, self.loc()));
         let story = matches!(p.peek(), Tok::Id(w) if w == "scenario");
         let (mut s, mut last) = (String::new(), Tok::Eof);
@@ -871,7 +1081,9 @@ impl Parser {
             let from = self.i;
             let Tok::Id(word) = self.peek().clone() else { return self.fail("선언") };
             let is_spec = matches!(word.as_str(), "intent" | "rule" | "goal" | "scenario");
-            if RESERVED.contains(&word.as_str()) && is_spec != spec {
+            // 뒤에 생긴 낱말은 예약어가 아니다. 이름으로 쓰던 게임이 그대로 돌아야 한다
+            let known = RESERVED.contains(&word.as_str()) || LATER.contains(&word.as_str());
+            if known && is_spec != spec {
                 let dir = if is_spec { "spec/" } else { "src/" };
                 return Err(Diag::new("E006", loc, format!("`{word}` 은(는) {dir} 폴더에 둔다")).hint("사람은 spec/ 만 읽고 src/ 는 기계가 검수한다. 둘을 섞을 수 없다."));
             }
@@ -993,6 +1205,71 @@ impl Parser {
                     self.eat(",");
                 }
                 Item::Music(n, v)
+            }
+            "anim" => {
+                let name = self.name()?;
+                let when = if self.eat("when") { Some(self.expr()?) } else { None };
+                self.want("{")?;
+                let mut clips = vec![];
+                while !self.eat("}") {
+                    clips.push(self.clip()?);
+                    self.eat(",");
+                }
+                Item::Anim(AnimX { name, when, clips, text: self.canon(from) })
+            }
+            "tiles" => {
+                let name = self.name()?;
+                self.want("=")?;
+                let l = self.loc();
+                let grid = (self.name()?, l);
+                let wide = if self.eat("wide") { Some(self.expr()?) } else { None };
+                let (right, down) = if self.eat("size") {
+                    let v = self.tuple()?;
+                    let zero = Ex { k: X::Int(0), loc: l };
+                    (vec![v[0].clone(), zero.clone()], vec![zero, v[v.len() - 1].clone()])
+                } else if self.eat("right") {
+                    let r = self.tuple()?;
+                    self.want("down")?;
+                    (r, self.tuple()?)
+                } else {
+                    return self.fail("`size 16` 또는 `right (16, 8) down (-16, 8)`");
+                };
+                self.want("{")?;
+                let mut kinds = vec![];
+                while !self.eat("}") {
+                    let l = self.loc();
+                    let keys = self.keys()?;
+                    let mut pics = vec![];
+                    if self.eat("=") {
+                        if self.eat("[") {
+                            while !self.eat("]") {
+                                pics.push(self.pic()?);
+                                self.eat(",");
+                            }
+                        } else {
+                            pics.push(self.pic()?);
+                        }
+                    }
+                    let solid = self.eat("solid");
+                    if pics.is_empty() && !solid {
+                        return Err(Diag::new("E002", l, "칸에 그림도 solid 도 없음").hint("'#' = 그림. 여러 칸이 같은 그림이면 쉼표로 잇는다: '.', 'T' = grass. 그리지 않는 칸은 적지 않는다"));
+                    }
+                    kinds.push((keys, pics, solid));
+                }
+                Item::Tiles(TilesX { name, grid, wide, right, down, kinds, text: self.canon(from) })
+            }
+            "camera" => {
+                let n = self.name()?;
+                self.want("{")?;
+                let mut v = vec![];
+                while !self.eat("}") {
+                    let l = self.loc();
+                    let k = self.name()?;
+                    self.want(":")?;
+                    v.push((k, l, self.tuple()?));
+                    self.eat(",");
+                }
+                Item::Camera(CameraX { name: n, fields: v, text: self.canon(from) })
             }
             "sound" => {
                 let n = self.name()?;
@@ -1124,7 +1401,7 @@ impl Parser {
             }
             _ => {
                 self.i = from;
-                return self.fail("선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, fn, action, system, start, draw, tick / intent, rule, goal, scenario)");
+                return self.fail("선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, anim, camera, tiles, fn, action, system, start, draw, tick / intent, rule, goal, scenario)");
             }
         })
     }

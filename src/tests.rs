@@ -1069,6 +1069,158 @@ fn verifier_never_contradicts_the_vm() {
     assert!(broken > n as usize / 4 || n < 50, "시험이 충분히 매섭지 않음");
 }
 
+/// 재생, 효과, 카메라를 쓰는 짧은 프로그램. 엔진이 풀어 쓴 문장(묶음)을 증명기가 빠뜨리면 여기서 드러난다
+struct Shows {
+    r: Rng,
+    /// 지금 돌고 있는 원소
+    of: Option<&'static str>,
+}
+
+impl Shows {
+    fn pick(&mut self, v: &[&'static str]) -> &'static str {
+        v[self.r.below(v.len() as u64) as usize]
+    }
+    /// 재생을 가진 것과 그 클립 하나
+    fn held(&mut self) -> (String, &'static str) {
+        match self.of {
+            Some(e) if self.r.below(3) > 0 => (format!("{e}.look"), self.pick(&["blob.x", "blob.y"])),
+            _ => ("look".into(), self.pick(&["hero.a", "hero.b", "hero.c", "hero.d"])),
+        }
+    }
+    fn test(&mut self) -> String {
+        let (h, clip) = self.held();
+        match self.r.below(7) {
+            0 => format!("{h} == {clip}"),
+            1 => format!("{h} != {clip}"),
+            2 => format!("{h}.frame {} {}", self.pick(&["==", "<=", ">", "!="]), self.r.below(3)),
+            3 => format!("{h}.{}", self.pick(&["fresh", "looped"])),
+            4 => format!("look.{}", self.pick(&["ended", "done"])),
+            5 => format!("a {} {}", self.pick(&["<", ">=", "=="]), self.r.below(5)),
+            _ => self.pick(&["held(Key.A)", "view.x > 3", "f"]).into(),
+        }
+    }
+    fn change(&mut self) -> String {
+        let (h, clip) = self.held();
+        let s = match self.r.below(10) {
+            0..=3 => format!("{h} = {clip}"),
+            4 => format!("restart {h}"),
+            5 => format!("{h}.speed = {}", self.pick(&["0", "50", "100", "a * 60", "400"])),
+            6 => format!("flash {h} #white for a"),
+            7 => format!("blink {h} for {}", self.r.below(9)),
+            8 => "a = (a + 1) % 7".into(),
+            _ => "f = not f".into(),
+        };
+        if self.r.below(3) == 0 {
+            format!("if {} {{ {s} }}", self.test())
+        } else {
+            s
+        }
+    }
+    /// 값을 보고, (돌면서) 바꾸고, 그대로인지 묻는다
+    fn body(&mut self) -> String {
+        let mut s = String::new();
+        let outer = self.r.below(2) == 0;
+        if outer {
+            self.of = Some("o");
+            s += "for o in foes { ";
+        }
+        let (h, clip) = self.held();
+        let (v, op) = match self.r.below(4) {
+            0 => (format!("(if {h} == {clip} then 1 else 0)"), "=="),
+            1 => ("view.x".into(), "=="),
+            2 => (format!("{h}.speed"), "=="),
+            _ => (format!("{h}.frame"), self.pick(&["==", "<=", ">="])),
+        };
+        s += &format!("let v = {v}\n");
+        let inner = self.r.below(3);
+        s += ["for i in 0 to 2 { ", "for e in foes { ", ""][inner as usize];
+        let was = self.of;
+        if inner == 1 && self.r.below(2) == 0 {
+            self.of = Some("e");
+        }
+        for _ in 0..1 + self.r.below(2) {
+            s += &(self.change() + "\n");
+        }
+        self.of = was;
+        s += if inner < 2 { "}\n" } else { "" };
+        s += &match self.r.below(3) {
+            0 => format!("assert {}\n", self.test()),
+            _ => format!("assert v {op} {v}\n"),
+        };
+        self.of = None;
+        s + if outer { "}" } else { "" }
+    }
+    fn source(&mut self) -> (String, String) {
+        let once = self.pick(&["", "once"]);
+        let every = self.pick(&["1", "2", "[1, 3, 2]"]);
+        let when = self.pick(&["", "when f", "when a < 4"]);
+        let camera = self.pick(&["", "bounds: (0, 0, 90, 70)", "bounds: (a, 0, 40, 40)  shake: a", "ease: 3  dead: 6", "speed: a  snap: f"]);
+        let src = format!(
+            "game \"t\" {{ screen 64 64 }} sprite pic0 {{ \"R\" }} sprite pic1 {{ \"G\" }}
+             anim hero {when} {{ a = pic0  b = [pic0, pic1, pic0] every {every} {once}  c = [pic1, pic0] every 2 once  d = flip b }}
+             anim blob {{ x = [pic0, pic1] every 2  y = pic1 }}
+             state {{ a: int[0 to 6] = 2  f: bool = false  look: hero = hero.b }}
+             pool foes[3] {{ n: int[0 to 9]  look: blob }}
+             camera view {{ follow: (a * 20, 30)  {camera} }}
+             start {{ spawn foes {{ n: 1, look: blob.x }} else {{ }} spawn foes {{ n: 2, look: blob.y }} else {{ }} }}
+             system s0 writes a {{\n{}\n}}
+system s1 writes a {{\n{}\n}}
+             tick {{ s0 s1 }} draw {{ in view {{ image(look, 0, 0)  for g in foes {{ image(g.look, g.n, 0) }} }} }}",
+            self.body(),
+            self.body()
+        );
+        let mut spec = String::from("intent I \"i\"\n");
+        for i in 0..3 {
+            let (n, op) = (self.r.below(3), self.pick(&["<=", ">=", "!=", "=="]));
+            let clip = self.pick(&["hero.a", "hero.b", "hero.c", "hero.d"]);
+            spec += &match self.r.below(6) {
+                0 => format!("rule r{i} for I: always look.frame {op} {n}\n"),
+                1 => format!("rule r{i} for I: always look != {clip}\n"),
+                2 => format!("rule r{i} for I: always look == {clip} implies look.frame {op} {n}\n"),
+                3 => format!("rule r{i} for I: step look.frame {op} old(look.frame)\n"),
+                4 => format!("rule r{i} for I: each z in foes: z.look.frame {op} {n}\n"),
+                _ => format!("rule r{i} for I: each z in foes: z.look == blob.{} or z.look.frame {op} {n}\n", self.pick(&["x", "y"])),
+            };
+        }
+        (src, spec)
+    }
+}
+
+#[test]
+fn playback_and_cameras_never_contradict_the_vm() {
+    let n: u64 = std::env::var("MORU_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+    let first: u64 = std::env::var("MORU_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let next = std::sync::atomic::AtomicU64::new(first);
+    // 프로그램, 증명된 의무, 증명되지 않은 의무, 실행에서 깨진 것
+    let total = std::sync::Mutex::new([0usize; 4]);
+    let one = |seed: u64| {
+        let (src, spec) = Shows { r: Rng(seed + 1), of: None }.source();
+        let p = repair(&src, &spec).unwrap_or_else(|| panic!("seed {seed}: 컴파일되지 않음\n{src}\n{spec}"));
+        let obls = vc::verify_all(&p);
+        let c = compile(&p, true);
+        let (found, _) = sim::fuzz(&p, &c, 24, 120, &mut vec![false; p.rules.len()]);
+        for f in &found {
+            assert!(!contradiction(&obls, &f.v), "seed {seed}: 증명된 것이 깨짐: {:?}\n{}\n{src}\n{spec}", f.v, f.json());
+        }
+        let ok = obls.iter().filter(|o| o.ok()).count();
+        total.lock().unwrap().iter_mut().zip([1, ok, obls.len() - ok, found.len()]).for_each(|(a, b)| *a += b);
+    };
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= first + n {
+                    return;
+                }
+                one(seed);
+            });
+        }
+    });
+    let [programs, proved, open, broken] = total.into_inner().unwrap();
+    println!("프로그램 {programs}, 증명 {proved}, 미증명 {open}, 실행 위반 {broken}");
+    assert!(broken > n as usize / 4 || n < 50, "시험이 충분히 매섭지 않음: {broken}");
+}
+
 /// 문서의 예제는 검증을 통과하는 하나의 게임이어야 한다.
 #[test]
 fn language_guide_example_is_verified() {

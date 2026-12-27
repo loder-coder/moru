@@ -5,6 +5,9 @@ use crate::ir::*;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
+mod visual;
+use visual::{fresh, Held};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sym {
     Const(i64),
@@ -16,6 +19,8 @@ enum Sym {
     Sprite(usize),
     Sound(usize),
     Music(usize),
+    Camera(usize),
+    Layer(usize),
     Fn(usize),
     Action(usize),
     System,
@@ -90,6 +95,8 @@ struct Cx {
     keeping: Option<String>,
     /// scenario 의 expect 인가
     scenario: bool,
+    /// draw 에서 지금 열려 있는 묶음들
+    scopes: Vec<Scope>,
     writes: BTreeSet<String>,
     spawns: BTreeSet<usize>,
     /// 부른 action과 그때 열려 있던 풀
@@ -109,6 +116,7 @@ impl Cx {
             open: vec![],
             keeping: None,
             scenario: false,
+            scopes: vec![],
             writes: BTreeSet::new(),
             spawns: BTreeSet::new(),
             calls: vec![],
@@ -246,6 +254,11 @@ impl Ck<'_> {
             ("height", Sym::Map(i)) => self.p.maps[*i].h,
             ("width", Sym::Sprite(i)) => self.p.sprites[*i].w,
             ("height", Sym::Sprite(i)) => self.p.sprites[*i].h,
+            ("width", Sym::Enum(i)) => self.p.anim(Kind::Enum(*i))?.w,
+            ("height", Sym::Enum(i)) => self.p.anim(Kind::Enum(*i))?.h,
+            // 네모난 칸이면 세계에서의 크기
+            ("width", Sym::Layer(i)) if self.p.layers[*i].square() => self.p.layers[*i].w * self.p.layers[*i].right[0],
+            ("height", Sym::Layer(i)) if self.p.layers[*i].square() => self.p.layers[*i].h * self.p.layers[*i].down[1],
             _ => return None,
         })
     }
@@ -398,6 +411,19 @@ impl Ck<'_> {
                     }
                 }
             }
+            X::Field(a, b) if matches!(self.syms.get(a), Some(Sym::Camera(_))) => return self.camera_at(cx, a, b, loc),
+            X::Field(a, b) if matches!(self.syms.get(a), Some(Sym::State(i)) if self.p.anim(self.p.states[*i].ty.kind).is_some()) => {
+                let Some(Sym::State(i)) = self.syms.get(a).copied() else { unreachable!() };
+                return self.playing(Held::State(i), self.p.states[i].ty.kind, a, b, loc);
+            }
+            X::Sub(a, f, b) => {
+                let Some((slot, pool)) = self.elem(cx, a, loc) else { return bad };
+                let Some(i) = self.p.pools[pool].fields.iter().position(|x| x.0 == *f) else {
+                    self.err("E010", loc, format!("{a} 에 필드 `{f}` 이(가) 없음"));
+                    return bad;
+                };
+                return self.playing(Held::Field(slot, i), self.p.pools[pool].fields[i].1.kind, &format!("{a}.{f}"), b, loc);
+            }
             X::Field(a, b) => {
                 if let Some(Sym::Enum(i)) = self.syms.get(a) {
                     let i = *i;
@@ -419,7 +445,7 @@ impl Ck<'_> {
                         match self.p.pools[pool].fields.iter().position(|f| f.0 == *b) {
                             Some(i) => (K::Field(slot, i), self.p.pools[pool].fields[i].1.kind),
                             None => {
-                                let all: Vec<_> = self.p.pools[pool].fields.iter().map(|f| f.0.clone()).collect();
+                                let all: Vec<_> = self.p.pools[pool].fields.iter().map(|f| f.0.clone()).filter(|n| !made(n)).collect();
                                 self.err("E010", loc, format!("{a} 에 필드 `{b}` 이(가) 없음")).hint = format!("필드: {}, alive, id", all.join(", "));
                                 return bad;
                             }
@@ -594,7 +620,7 @@ impl Ck<'_> {
                         return lit(v, Kind::Int, loc);
                     }
                 }
-                self.err("E015", loc, format!("{n} 의 인자가 잘못됨")).hint = "len(array), width(map 또는 sprite), height(map 또는 sprite)".into();
+                self.err("E015", loc, format!("{n} 의 인자가 잘못됨")).hint = "len(array), width(map, sprite 또는 네모 칸의 tiles), height(..)".into();
                 bad
             }
             "abs" | "min" | "max" | "clamp" | "overlap" => {
@@ -643,6 +669,7 @@ impl Ck<'_> {
                     self.err("E019", loc, format!("action `{n}` 은(는) 식이 아니라 문장임")).hint = format!("do {n}(...)");
                     bad
                 }
+                None if n == "solid" => self.solid(cx, args, loc),
                 _ => {
                     self.unknown(n, loc, Some(cx));
                     bad
@@ -689,9 +716,21 @@ impl Ck<'_> {
                 let slot = self.bind(cx, n, Local { name: n.clone(), ty: Some(ty), pool: None }, true, loc);
                 S::Let(slot, Some(ty), e)
             }
+            SX::Effect(of, what) => return self.effect(cx, of, what, loc),
             SX::Set(target, op, e) => {
                 let old = self.expr(cx, target);
                 let v = self.value(cx, e);
+                let part = match old.k {
+                    K::State(i) => self.p.states[i].name.clone(),
+                    K::Field(slot, f) => self.p.pools[cx.locals[slot].pool.unwrap()].fields[f].0.clone(),
+                    _ => String::new(),
+                };
+                let inner = matches!(&target.k, X::Field(..) | X::Sub(..)) && !matches!(old.k, K::Field(..) | K::Lit(_)) || made(&part);
+                if inner && old.kind != Kind::Bad && !part.ends_with(".speed") {
+                    self.err("E019", loc, "엔진이 정하는 값이라 바꿀 수 없음").hint =
+                        "카메라는 follow, at, snap 에 적은 식으로만 움직인다. 애니메이션은 `look = hero.run`, `restart look`, `look.speed = 50` 으로 바꾼다".into();
+                    return None;
+                }
                 let kind = old.kind;
                 self.expect(&v, kind, "대입");
                 let v = if *op == "=" {
@@ -701,10 +740,14 @@ impl Ck<'_> {
                     let o = if *op == "+=" { Op::Add } else { Op::Sub };
                     E { k: K::Bin(o, old.clone().into(), v.into()), kind: Kind::Int, loc: e.loc }
                 };
+                if let (Some(h), true) = (Held::of(&old), self.p.anim(old.kind).is_some()) {
+                    self.act(cx, loc, "대입");
+                    return Some(self.turn(cx, h, v, loc));
+                }
                 match old.k {
                     K::State(i) => {
                         self.act(cx, loc, "대입");
-                        cx.writes.insert(self.p.states[i].name.clone());
+                        cx.writes.insert(part.split('.').next().unwrap().into());
                         S::SetState(i, v)
                     }
                     K::Local(i) => {
@@ -828,6 +871,10 @@ impl Ck<'_> {
                 }
                 let mut vals = vec![];
                 for (name, ty) in &decl {
+                    if made(name) {
+                        vals.push(lit(fresh(name), ty.kind, loc)); // 재생은 처음부터
+                        continue;
+                    }
                     let mut hits = fs.iter().filter(|f| f.0 == *name);
                     match (hits.next(), hits.next()) {
                         (Some(f), None) => {
@@ -907,6 +954,8 @@ impl Ck<'_> {
                 S::Music(None)
             }
             SX::Draw(cmd, args) => return self.draw(cx, cmd, args, loc),
+            SX::In(n, by, body) => return self.view(cx, n, by, body, loc),
+            SX::Scope(s, vals, body) => return self.scope(cx, *s, vals, body, loc),
         };
         Some(St { k, loc })
     }
@@ -915,16 +964,25 @@ impl Ck<'_> {
         if cx.mode != Mode::Draw {
             self.err("E019", loc, format!("`{cmd}` 은(는) draw 안에서만 쓴다"));
         }
+        if cmd == "background" && cx.scopes.contains(&Scope::Sorted) {
+            self.err("E019", loc, "background 는 sorted 안에서 쓸 수 없음").hint = "배경은 줄을 서지 않는다. sorted 앞에 그린다".into();
+        }
         let sig = match cmd {
             "background" => "background(색)",
             "rect" => "rect(x, y, w, h, 색)",
             "frame" => "frame(x, y, w, h, 색)",
             "circle" => "circle(x, y, 반지름, 색)",
             "line" => "line(x1, y1, x2, y2, 색)",
-            "image" => "image(스프라이트, x, y) 또는 image(스프라이트, x, y, 좌우반전bool)",
+            "tiles" => "tiles(타일층) 또는 tiles(타일층, x, y)",
+            "image" => "image(스프라이트나 애니메이션, x, y) 또는 끝에 좌우반전bool",
             "text" => "text(x, y, 색, \"글자 {식}\") 또는 끝에 크기(1 to 8)",
             _ => "centered(y, 색, \"글자 {식}\") 또는 끝에 크기(1 to 8)",
         };
+        if let (true, Some(Arg::E(e))) = (cmd == "image", args.first()) {
+            if !matches!(&e.k, X::Name(n) if matches!(self.syms.get(n), Some(Sym::Sprite(_)))) && !matches!(e.k, X::Int(_)) {
+                return self.figure(cx, args, loc);
+            }
+        }
         let bad = |c: &mut Ck<'_>| {
             c.err("E015", loc, format!("{cmd} 인자가 맞지 않음")).hint = sig.into();
             None
@@ -932,7 +990,7 @@ impl Ck<'_> {
         let mut es = vec![];
         let mut parts = vec![];
         let mut kinds = String::new();
-        let mut sprite = None;
+        let (mut sprite, mut layer) = (None, None);
         for (i, a) in args.iter().enumerate() {
             match a {
                 Arg::S(s, l) => {
@@ -942,6 +1000,17 @@ impl Ck<'_> {
                 Arg::E(Ex { k: X::Name(n), .. }) if cmd == "image" && i == 0 => match self.syms.get(n) {
                     Some(Sym::Sprite(j)) => sprite = Some(*j),
                     _ => {
+                        self.unknown(n, loc, Some(cx));
+                        return None;
+                    }
+                },
+                Arg::E(Ex { k: X::Name(n), .. }) if cmd == "tiles" && i == 0 => match self.syms.get(n) {
+                    Some(Sym::Layer(j)) => layer = Some(*j),
+                    Some(_) => {
+                        self.err("E016", loc, format!("`{n}` 은(는) tiles 가 아님")).hint = "tiles 이름 = 맵 size 16 { '#' = 그림 } 으로 먼저 선언한다".into();
+                        return None;
+                    }
+                    None => {
                         self.unknown(n, loc, Some(cx));
                         return None;
                     }
@@ -962,6 +1031,10 @@ impl Ck<'_> {
             ("frame", "iiiii") => Draw::Frame,
             ("circle", "iiii") => Draw::Circle,
             ("line", "iiiii") => Draw::Line,
+            ("tiles", "" | "ii") if layer.is_some() => {
+                es.resize(2, lit(0, Kind::Int, loc));
+                Draw::Tiles(layer.unwrap())
+            }
             ("image", "ii" | "iib") if sprite.is_some() => {
                 if es.len() == 2 {
                     es.push(lit(0, Kind::Bool, loc));
@@ -1013,14 +1086,23 @@ pub fn load(files: &[(String, String, bool)], art: &Art) -> (Sources, Result<Pro
     let src = Sources { names: files.iter().map(|f| f.0.clone()).collect(), texts: files.iter().map(|f| f.1.clone()).collect() };
     let mut items = vec![];
     let mut errs = vec![];
+    let mut uses = Uses::default();
     for (i, (_, text, spec)) in files.iter().enumerate() {
-        match lex(i as u16, text).and_then(|t| Parser::new(t).file(*spec)) {
-            Ok(v) => items.extend(v),
+        let read = lex(i as u16, text).and_then(|t| {
+            let mut p = Parser::new(t);
+            let v = p.file(*spec)?;
+            Ok((v, if *spec { Uses::default() } else { p.uses }))
+        });
+        match read {
+            Ok((v, u)) => {
+                items.extend(v);
+                uses = Uses { speed: uses.speed | u.speed, flash: uses.flash | u.flash, blink: uses.blink | u.blink };
+            }
             Err(d) => errs.push(d),
         }
     }
     if errs.is_empty() {
-        let mut ck = Ck { art, p: Program::default(), syms: HashMap::new(), errs: vec![] };
+        let mut ck = Ck { art, p: Program { uses, ..Program::default() }, syms: HashMap::new(), errs: vec![] };
         ck.program(items);
         errs = ck.errs;
         if errs.is_empty() {
@@ -1108,6 +1190,10 @@ impl Ck<'_> {
                 _ => {}
             }
         }
+        // 클립의 이름과 길이는 상태의 자리를 정하는 데 필요하다. 그림은 모두 읽은 뒤에 넣는다
+        let anims: Vec<_> = items.iter().filter_map(|(it, l)| if let Item::Anim(a) = it { Some((a, *l)) } else { None }).collect();
+        anims.iter().for_each(|(a, l)| self.anim(a, *l));
+
         // 2. 데이터 선언
         let mut palette: HashMap<char, u32> = COLORS.iter().map(|c| (c.1, c.2)).collect();
         for (it, _) in &items {
@@ -1140,6 +1226,13 @@ impl Ck<'_> {
                         let init = self.initial(init, &ty, &p.name);
                         self.declare(&p.name, Sym::State(self.p.states.len()), p.loc);
                         self.p.states.push(StateD { name: p.name.clone(), ty, init, saved: *saved });
+                        if *saved && self.p.anim(ty.kind).is_some() {
+                            self.err("E014", p.loc, "애니메이션은 save 에 둘 수 없음").hint = "재생은 켤 때마다 처음부터다. state 에 둔다".into();
+                        }
+                        for (n, ty) in self.parts(&p.name, ty.kind) {
+                            let init = fresh(&n);
+                            self.p.states.push(StateD { name: n, ty, init, saved: false });
+                        }
                     }
                 }
                 Item::Pool(n, cap, fs) => {
@@ -1154,6 +1247,7 @@ impl Ck<'_> {
                             self.err("E011", f.loc, format!("필드 `{}` 을(를) 쓸 수 없음 (중복 또는 alive/id)", f.name));
                         }
                         fields.push((f.name.clone(), ty));
+                        fields.extend(self.parts(&f.name, ty.kind));
                     }
                     self.declare(n, Sym::Pool(self.p.pools.len()), loc);
                     self.p.pools.push(PoolD { name: n.clone(), cap: c.max(1), fields });
@@ -1161,6 +1255,9 @@ impl Ck<'_> {
                 Item::Array(n, len, ty, init, konst) => {
                     let len_v = self.konst(len);
                     let ty = self.ty(ty);
+                    if self.p.anim(ty.kind).is_some() {
+                        self.err("E014", loc, "배열은 애니메이션을 재생할 수 없음").hint = "여럿이 따로 움직이면 pool 의 필드에 둔다".into();
+                    }
                     if !(1..=65536).contains(&len_v) {
                         self.err("E013", len.loc, "배열 길이는 1~65536");
                     }
@@ -1196,28 +1293,7 @@ impl Ck<'_> {
                 }
                 Item::Picture(n, file, cut) => {
                     let cut: Vec<i64> = cut.iter().map(|e| self.konst(e)).collect();
-                    let (w, h, px) = match self.art.get(file) {
-                        Some(Ok(p)) => p.clone(),
-                        Some(Err(why)) => {
-                            let why = why.clone();
-                            self.err("E031", loc, format!("art/{file}: {why}")).hint = crate::help::hint("E031").into();
-                            (1, 1, vec![0])
-                        }
-                        None => {
-                            let have = self.art.keys().cloned().collect::<Vec<_>>().join(", ");
-                            self.err("E031", loc, format!("art/{file} 이(가) 없음")).hint =
-                                if have.is_empty() { "그림은 프로젝트의 art/ 폴더에 PNG로 넣는다".into() } else { format!("art/ 에 있는 것: {have}") };
-                            (1, 1, vec![0])
-                        }
-                    };
-                    let (x, y, cw, ch) = if let [x, y, cw, ch] = cut[..] { (x, y, cw, ch) } else { (0, 0, w, h) };
-                    let (w, h, px) = if x < 0 || y < 0 || cw < 1 || ch < 1 || x + cw > w || y + ch > h {
-                        self.err("E013", loc, format!("cut 이 그림({w}x{h}) 밖으로 나감"));
-                        (1, 1, vec![0])
-                    } else {
-                        let rows = (y..y + ch).flat_map(|r| px[(r * w + x) as usize..(r * w + x + cw) as usize].to_vec());
-                        (cw, ch, rows.collect())
-                    };
+                    let (w, h, px) = self.crop(file, &cut, loc).unwrap_or((1, 1, vec![0]));
                     self.declare(n, Sym::Sprite(self.p.sprites.len()), loc);
                     self.p.sprites.push(SpriteD { name: n.clone(), w, h, px });
                 }
@@ -1286,6 +1362,7 @@ impl Ck<'_> {
                     self.declare(n, Sym::Sound(self.p.sounds.len()), loc);
                     self.p.sounds.push(s);
                 }
+                Item::Camera(c) => self.camera(c, loc),
                 Item::Fn { name, params, ret, .. } => {
                     let params: Vec<_> = params.iter().map(|p| (p.name.clone(), self.ty(&p.ty))).collect();
                     let ret = self.ty(ret);
@@ -1312,6 +1389,20 @@ impl Ck<'_> {
         }
         if starts > 1 {
             self.err("E024", origin, "`start` 선언은 하나까지");
+        }
+
+        anims.iter().enumerate().for_each(|(i, (a, _))| self.pictures(i, a));
+        let cameras: Vec<_> = items.iter().filter_map(|(it, l)| if let Item::Camera(c) = it { Some((c, *l)) } else { None }).collect();
+        cameras.iter().enumerate().for_each(|(i, c)| self.window(i, c.0));
+        for (it, loc) in &items {
+            if let Item::Tiles(t) = it {
+                let n = self.p.layers.len();
+                self.layer(t, *loc);
+                if self.p.layers.len() == n {
+                    // 잘못 적은 것도 자리는 갖는다. 뒤에서 그 이름을 쓸 때 번호가 어긋나지 않는다
+                    self.p.layers.push(LayerD { name: t.name.clone(), grid: Grid::Map(0), w: 1, h: 1, right: [1, 0], down: [0, 1], kinds: vec![], text: String::new() });
+                }
+            }
         }
 
         // 3. 본문
@@ -1378,6 +1469,10 @@ impl Ck<'_> {
                 _ => {}
             }
         }
+
+        // 엔진이 만드는 것들
+        let follow = self.follow(&cameras, start_cx.as_mut());
+        let play = self.play(&anims);
 
         // 4. 재귀 금지, action을 거친 효과
         if let Some(i) = cycle(&fn_edges) {
@@ -1449,6 +1544,10 @@ impl Ck<'_> {
                 self.err("E026", *loc, format!("system `{}` 이(가) tick 순서에 없음", s.name));
             }
         }
+        // 장은 틱의 맨 앞에서 넘어간다. 그래야 모든 system 이 같은 소식(fresh, ended)을 본다
+        self.p.systems.splice(0..0, play);
+        // 카메라는 게임이 다 움직인 뒤에 간다
+        self.p.systems.extend(follow);
 
         // 6. 명세
         for (it, loc) in &items {
@@ -1561,8 +1660,11 @@ impl Ck<'_> {
             }
         }
         while let Some(t) = todo.pop() {
-            for w in t.split(' ') {
-                if self.p.vocab.contains_key(w) {
+            // 엔진이 가진 값(view.x)의 뜻은 점 앞의 이름에 있다
+            for w in t.split(' ').flat_map(|w| [Some(w), w.split_once('.').map(|w| w.0)]).flatten() {
+                // 게임의 enum(Mode.Win)은 예전부터 적지 않았다. 적으면 이미 승인된 명세가 바뀐 것으로 보인다
+                let old = matches!(self.syms.get(w), Some(Sym::Enum(i)) if self.p.anim(Kind::Enum(*i)).is_none());
+                if self.p.vocab.contains_key(w) || old && !t.split(' ').any(|x| x == w) {
                     continue;
                 }
                 let join = |v: &[i64]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
@@ -1570,13 +1672,26 @@ impl Ck<'_> {
                     Some(Sym::Const(v)) => v.to_string(),
                     Some(Sym::State(i)) => {
                         let d = &self.p.states[*i];
+                        // `look.frame == 1` 의 뜻은 클립들이 정한다
+                        todo.extend(self.p.anim(d.ty.kind).map(|a| a.name.clone()));
                         format!("{}{}", self.show_ty(&d.ty), if d.saved { " (꺼도 남음)" } else { "" })
                     }
+                    Some(Sym::Camera(i)) => self.p.cameras[*i].text.clone(),
+                    Some(Sym::Layer(i)) => {
+                        todo.push(self.p.layers[*i].text.clone());
+                        self.p.layers[*i].text.clone()
+                    }
                     Some(Sym::Sprite(i)) => format!("{}x{} 그림", self.p.sprites[*i].w, self.p.sprites[*i].h),
-                    Some(Sym::Enum(i)) => self.p.enums[*i].variants.join(", "),
+                    Some(Sym::Enum(i)) => match self.p.anim(Kind::Enum(*i)) {
+                        Some(a) => {
+                            todo.push(a.text.clone());
+                            a.text.clone()
+                        }
+                        None => self.p.enums[*i].variants.join(", "),
+                    },
                     Some(Sym::Pool(i)) => {
                         let d = &self.p.pools[*i];
-                        let fs: Vec<_> = d.fields.iter().map(|f| format!("{}: {}", f.0, self.show_ty(&f.1))).collect();
+                        let fs: Vec<_> = d.fields.iter().filter(|f| !made(&f.0)).map(|f| format!("{}: {}", f.0, self.show_ty(&f.1))).collect();
                         format!("최대 {}개 {{ {} }}", d.cap, fs.join(", "))
                     }
                     Some(Sym::Array(i)) => {

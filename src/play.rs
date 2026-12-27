@@ -115,10 +115,8 @@ impl Store<'_> {
         if let Some(d) = self.file.parent() {
             std::fs::create_dir_all(d)?;
         }
-        // 쓰다가 꺼져도 옛 파일이 남도록 다른 이름으로 쓴 뒤 바꾼다
-        let tmp = self.file.with_extension("tmp");
-        std::fs::write(&tmp, write_save(self.c, &self.kept))?;
-        std::fs::rename(&tmp, &self.file)?;
+        // 쓰다가 꺼져도 옛 파일이 남고, 같은 게임을 둘 켜도 서로의 쓰다 만 파일을 끼우지 않는다
+        crate::fence::replace(&self.file, write_save(self.c, &self.kept).as_bytes())?;
         self.dirty = false;
         Ok(())
     }
@@ -586,6 +584,35 @@ mod tests {
         s.keep(v.clone()).unwrap();
         drop(s); // 끌 때 남은 것을 쓴다
         assert_eq!(Store::open(&c, file.clone()).kept, v);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// 같은 게임을 둘 켜서 함께 저장해도 파일은 언제나 한쪽이 온전히 쓴 것이다
+    #[test]
+    fn two_players_never_mix_their_saves() {
+        let src = "game \"t\" { screen 64 64 } save { a: int[0 to 9] = 0  b: int[0 to 99999999] = 0 } tick { } draw { }";
+        let p = crate::check::load(&[("s".into(), src.into(), false)], &Default::default()).1.unwrap();
+        let c = crate::code::compile(&p, false);
+        let file = std::env::temp_dir().join(format!("moru-test-two-{}", std::process::id())).join("save.json");
+        let v = |i: i64| vec![("a".to_string(), i), ("b".to_string(), if i == 1 { 7 } else { 22222222 })];
+        Store { c: &c, file: file.clone(), kept: v(1), dirty: true, wrote: Instant::now() }.write().unwrap();
+        std::thread::scope(|t| {
+            let all: Vec<_> = [1, 2]
+                .map(|i| {
+                    let mut s = Store { c: &c, file: file.clone(), kept: v(i), dirty: true, wrote: Instant::now() };
+                    // Windows 는 남이 읽는 순간의 바꿔 끼우기를 거절할 수 있다. 그때는 다음에 다시 쓴다
+                    t.spawn(move || (0..200).filter(|_| s.write().is_ok()).count())
+                })
+                .into_iter()
+                .collect();
+            while all.iter().any(|h| !h.is_finished()) {
+                if let Ok(s) = std::fs::read_to_string(&file) {
+                    let now = read_save(&c, &s);
+                    assert!(now == v(1) || now == v(2), "{s:?}");
+                }
+            }
+            assert!(all.into_iter().all(|h| h.join().unwrap() > 0));
+        });
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

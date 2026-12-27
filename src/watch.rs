@@ -9,8 +9,9 @@
 use crate::code::{Code, Wrap, KEYS_NOW, PREV, STATE};
 use crate::diag::Loc;
 use crate::fence::Fence;
-use crate::ir::{self, Draw, Kind, Program};
+use crate::ir::{self, Draw, Kind, Program, St, K, S};
 use crate::render::Canvas;
+use crate::scene::Paint;
 use crate::session::Session;
 use crate::sim;
 use crate::vm::{Input, Seen, Vm, What};
@@ -83,13 +84,18 @@ impl<'a> Names<'a> {
         self.entity(at).map_or(String::new(), |(q, id)| format!("{}[{id}]", self.p.pools[q].name))
     }
     fn fields(&self, q: usize, v: &[i64]) -> Value {
-        self.p.pools[q].fields.iter().zip(v).map(|(f, v)| (f.0.clone(), self.p.show(f.1.kind, *v))).collect::<Map<_, _>>().into()
+        self.p.pools[q].fields.iter().zip(v).filter(|(f, _)| ir::shown(&f.0)).map(|(f, v)| (f.0.clone(), self.p.show(f.1.kind, *v))).collect::<Map<_, _>>().into()
     }
     fn alive(&self, mem: &[i64], q: usize) -> Vec<u32> {
         let l = &self.c.pools[q];
         (0..l.cap).filter(|i| mem[(l.base + i * l.stride) as usize] != 0).collect()
     }
     /// `src/game.moru:73`
+    /// 이 그리기가 애니메이션을 가진 state 를 그린 것이면 그 번호
+    fn figure(&self, all: &[(Loc, usize)], x: &Stroke) -> Option<usize> {
+        let loc = self.c.lines[x.line? as usize].loc;
+        all.iter().find(|f| f.0 == loc).map(|f| f.1)
+    }
     fn at(&self, line: Option<u32>) -> String {
         line.map_or(String::new(), |l| self.row(self.c.lines[l as usize].loc))
     }
@@ -175,10 +181,14 @@ impl<'a> Names<'a> {
                 What::Set(at, a, b) => {
                     let (of, what, ty) = match self.place(*at) {
                         Place::Other => continue,
+                        Place::State(i) if ir::made(&self.p.states[i].name) => continue,
                         Place::State(i) => (self.p.states[i].name.clone(), self.p.states[i].name.clone(), self.p.states[i].ty),
                         Place::Cell(n, i) => (self.p.arrays[n].name.clone(), format!("{}[{i}]", self.p.arrays[n].name), self.p.arrays[n].ty),
                         Place::Field(q, f) => {
                             let (name, ty) = &self.p.pools[q].fields[f];
+                            if ir::made(name) {
+                                continue;
+                            }
                             // 태어나면서 받은 값은 태어난 일에 넣는다
                             if let Some(born) = out.last_mut().filter(|e| e.kind == "spawn" && e.line == line && e.what == self.entity_name(*at)) {
                                 born.to[name] = self.p.show(ty.kind, *b);
@@ -235,11 +245,11 @@ impl<'a> Names<'a> {
 
     /// 이름으로 고를 수 있는 것들
     fn known(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.p.states.iter().map(|s| s.name.clone()).collect();
+        let mut v: Vec<String> = self.p.states.iter().map(|s| s.name.clone()).filter(|n| !ir::made(n)).collect();
         v.extend(self.p.arrays.iter().filter(|a| !a.konst).map(|a| a.name.clone()));
         for q in &self.p.pools {
             v.push(q.name.clone());
-            v.extend(q.fields.iter().map(|f| format!("{}.{}", q.name, f.0)));
+            v.extend(q.fields.iter().filter(|f| !ir::made(&f.0)).map(|f| format!("{}.{}", q.name, f.0)));
         }
         v
     }
@@ -405,9 +415,7 @@ impl Qa {
 struct Stroke {
     line: Option<u32>,
     near: Vec<u32>,
-    draw: Draw,
-    args: [i64; 5],
-    text: String,
+    paint: Paint,
     /// 화면 안에 칠한 점과, 다 그린 뒤에도 보이는 점
     wrote: u32,
     visible: u32,
@@ -424,9 +432,9 @@ fn strokes(vm: &mut Vm) -> (Vec<Stroke>, Canvas) {
     let wrote = cv.owners.clone().unwrap();
     let mut out: Vec<Stroke> = seen
         .into_iter()
-        .filter_map(|s| if let What::Draw(d, a, t) = s.what { Some((s.lines.first().copied(), s.near, d, a, t)) } else { None })
+        .filter_map(|s| if let What::Draw(p) = s.what { Some((s.lines.first().copied(), s.near, *p)) } else { None })
         .zip(wrote)
-        .map(|((line, near, draw, args, text), wrote)| Stroke { line, near, draw, args, text, wrote, visible: 0, area: None })
+        .map(|((line, near, paint), wrote)| Stroke { line, near, paint, wrote, visible: 0, area: None })
         .collect();
     for (i, id) in cv.px.iter().enumerate().filter(|p| *p.1 > 0) {
         let (x, y) = (i as i64 % cv.w, i as i64 / cv.w);
@@ -446,6 +454,33 @@ fn screen(vm: &mut Vm) -> Vec<u32> {
     cv.px
 }
 
+/// 애니메이션을 가진 state 를 그리는 문장들: (문장의 자리, state 번호)
+fn figures(p: &Program) -> Vec<(Loc, usize)> {
+    fn walk(p: &Program, v: &[St], out: &mut Vec<(Loc, usize)>) {
+        for s in v {
+            match &s.k {
+                S::Draw(Draw::Pick, es, _) => {
+                    let mut of = None;
+                    // 마지막 값이 그림의 번호이고, 거기에 무엇의 재생인지가 있다
+                    es[es.len() - 1].walk(&mut |e| {
+                        if let K::State(i) = e.k {
+                            of = of.or(p.anim(p.states[i].ty.kind).map(|_| i));
+                        }
+                    });
+                    out.extend(of.map(|i| (s.loc, i)));
+                }
+                S::If(_, a, b) => [a, b].iter().for_each(|v| walk(p, v, out)),
+                S::Match(_, v) => v.iter().for_each(|v| walk(p, &v.1, out)),
+                S::ForPool { body, .. } | S::ForRange { body, .. } | S::Scope(_, _, body) => walk(p, body, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(p, &p.draw.stmts, &mut out);
+    out
+}
+
 #[derive(Default)]
 struct Unseen {
     frames: u32,
@@ -457,6 +492,37 @@ struct Unseen {
 }
 
 const WHY: [&str; 3] = ["outside", "covered", "not_drawn"];
+
+impl Unseen {
+    /// t 틱의 화면에서 id 를 보았다. sum: 그것이 칠한 점과 그 가운데 보이는 점. 그리지 않았으면 None
+    fn note(&mut self, t: u32, id: u32, sum: Option<&(u32, u32)>) {
+        self.frames += 1;
+        let why = match sum {
+            Some((_, seen)) if *seen > 0 => {
+                self.now.remove(&id);
+                return;
+            }
+            Some((0, _)) => 0,
+            Some(_) => 1,
+            None => 2,
+        };
+        let x = self.now.entry(id).or_insert((t, why));
+        if x.1 != why {
+            *x = (t, why);
+        }
+        let (times, most) = &mut self.why[why];
+        *times += 1;
+        if *times == 1 || t - x.0 > most.2 - most.1 {
+            *most = (id, x.0, t);
+        }
+    }
+    /// name: 자리 번호로 부르는 이름
+    fn json(&self, name: &dyn Fn(u32) -> String) -> Option<Value> {
+        let one = |(k, (times, l)): (&&str, (u32, (u32, u32, u32)))| (k.to_string(), json!({ "times": times, "longest": name(l.0), "ticks": [l.1, l.2] }));
+        let why: Map<String, Value> = WHY.iter().zip(self.why).filter(|x| x.1 .0 > 0).map(one).collect();
+        (!why.is_empty()).then(|| json!({ "looked": self.frames, "unseen": why }))
+    }
+}
 
 /// 누른 틱과, 상태와 화면이 달라지기까지
 type Press = (u32, [Option<u32>; 2]);
@@ -510,6 +576,9 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
     let mut toward: Vec<Option<[i64; 4]>> = vec![None; p.goals.len()]; // 처음, 가장 높은, 그 틱, 지금
     let mut unseen: Vec<Unseen> = p.pools.iter().map(|_| Unseen::default()).collect();
     let mut drawn: BTreeSet<usize> = BTreeSet::new();
+    // 애니메이션을 가진 state (주인공 같은 것) 도 풀의 원소처럼 본다
+    let figures = figures(p);
+    let mut held: BTreeMap<usize, (Unseen, bool)> = figures.iter().map(|x| (x.1, Default::default())).collect();
     let mut quiet: BTreeMap<String, (u32, Vec<u32>)> = BTreeMap::new();
     let (mut empty, mut looked, mut still, mut last_change) = (vec![], 0u32, (0u32, 0u32), from);
     let every = (to - from).div_ceil(FRAMES).max(1);
@@ -588,7 +657,7 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
             }
         }
         // 화면이 바뀌어야 할 것 같은 순간: enum 이 바뀐 틱
-        for e in facts.iter().filter(|e| p.states.iter().any(|d| d.name == e.what && matches!(d.ty.kind, Kind::Enum(_)))) {
+        for e in facts.iter().filter(|e| p.states.iter().any(|d| d.name == e.what && matches!(d.ty.kind, Kind::Enum(_)) && p.anim(d.ty.kind).is_none())) {
             let x = quiet.entry(e.what.clone()).or_default();
             x.0 += 1;
             if x.0 <= 300 {
@@ -606,7 +675,12 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
                 empty.push(t);
             }
             let mut of: HashMap<u32, (u32, u32)> = HashMap::new();
+            let mut sum: HashMap<usize, (u32, u32)> = HashMap::new();
             for x in &all {
+                if let Some(i) = n.figure(&figures, x) {
+                    let o = sum.entry(i).or_default();
+                    *o = (o.0 + x.wrote, o.1 + x.visible);
+                }
                 if let Some(e) = x.near.first() {
                     drawn.insert(n.entity(*e).unwrap().0);
                     let o = of.entry(*e).or_default();
@@ -618,26 +692,12 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
                 let alive = n.alive(&vm.mem, q);
                 u.now.retain(|id, _| alive.contains(id));
                 for id in alive {
-                    u.frames += 1;
-                    let why = match of.get(&(l.base + id * l.stride)) {
-                        Some((_, seen)) if *seen > 0 => {
-                            u.now.remove(&id);
-                            continue;
-                        }
-                        Some((0, _)) => 0,
-                        Some(_) => 1,
-                        None => 2,
-                    };
-                    let x = u.now.entry(id).or_insert((t, why));
-                    if x.1 != why {
-                        *x = (t, why);
-                    }
-                    let (times, most) = &mut u.why[why];
-                    *times += 1;
-                    if *times == 1 || t - x.0 > most.2 - most.1 {
-                        *most = (id, x.0, t);
-                    }
+                    u.note(t, id, of.get(&(l.base + id * l.stride)));
                 }
+            }
+            for (i, (u, once)) in &mut held {
+                *once |= sum.contains_key(i);
+                u.note(t, 0, sum.get(i));
             }
         }
         before.0.clone_from(&vm.mem);
@@ -649,7 +709,7 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
 
     let mut st = Map::new();
     let mut same = vec![];
-    for (i, d) in p.states.iter().enumerate() {
+    for (i, d) in p.states.iter().enumerate().filter(|d| !ir::made(&d.1.name)) {
         let x = &states[i];
         if x[4] + x[5] == 0 && !matches!(d.ty.kind, Kind::Enum(_)) {
             same.push(d.name.as_str());
@@ -696,16 +756,9 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
             (ir::KEYS[*k].to_string(), o)
         })
         .collect();
-    let hidden: Map<String, Value> = unseen
-        .iter()
-        .enumerate()
-        .filter(|(q, u)| drawn.contains(q) && u.why.iter().any(|x| x.0 > 0))
-        .map(|(q, u)| {
-            let one = |(k, (times, l)): (&&str, (u32, (u32, u32, u32)))| (k.to_string(), json!({ "times": times, "longest": format!("{}[{}]", p.pools[q].name, l.0), "ticks": [l.1, l.2] }));
-            let why: Map<String, Value> = WHY.iter().zip(u.why).filter(|x| x.1 .0 > 0).map(one).collect();
-            (p.pools[q].name.clone(), json!({ "looked": u.frames, "unseen": why }))
-        })
-        .collect();
+    let pool = |(q, u): (usize, &Unseen)| Some((p.pools[q].name.clone(), u.json(&|id| format!("{}[{id}]", p.pools[q].name))?));
+    let state = |(i, (u, _)): (&usize, &(Unseen, bool))| Some((p.states[*i].name.clone(), u.json(&|_| p.states[*i].name.clone())?));
+    let hidden: Map<String, Value> = unseen.iter().enumerate().filter(|x| drawn.contains(&x.0)).filter_map(pool).chain(held.iter().filter(|x| x.1 .1).filter_map(state)).collect();
     let never: Vec<&str> = p.pools.iter().enumerate().filter(|(q, _)| !drawn.contains(q) && unseen[*q].frames > 0).map(|(_, q)| q.name.as_str()).collect();
     let mut look = json!({ "frames_looked": looked, "alive_but_unseen": hidden });
     if !never.is_empty() {
@@ -762,7 +815,8 @@ fn doubts(v: &Value, used: &[String]) -> Vec<Value> {
     let each = |v: &Value| v.as_object().cloned().unwrap_or_default();
     let e = &v["engine"];
     let mut out = vec![];
-    for (_, x) in each(&e["screen"]["alive_but_unseen"]) {
+    // 가려지는 것(기둥 뒤)과 state 를 그리지 않는 것(제목 화면)은 멀쩡한 게임에서도 흔하다
+    for (_, x) in each(&e["screen"]["alive_but_unseen"]).into_iter().filter(|x| e["pools"].get(&x.0).is_some()) {
         let x = &x["unseen"]["not_drawn"];
         if x["ticks"][1].as_u64().zip(x["ticks"][0].as_u64()).is_some_and(|(b, a)| b - a >= BLINK) {
             out.push(json!({ "what": x["longest"], "ticks": x["ticks"], "why": "살아 있는데 화면에 그리지 않았다" }));
@@ -789,14 +843,19 @@ fn doubts(v: &Value, used: &[String]) -> Vec<Value> {
 // ── 들여다보기 ──
 
 fn draw_name(c: &Code, s: &Stroke) -> String {
-    match s.draw {
+    if let Some((l, x, y)) = s.paint.tile {
+        let pic = if let Draw::Image(i) = s.paint.draw { format!(" image {}", c.sprites[i].name) } else { String::new() };
+        return format!("tile {}[{x}, {y}]{pic}", c.layers[l as usize].name);
+    }
+    match s.paint.draw {
         Draw::Background => "background".into(),
         Draw::Rect => "rect".into(),
         Draw::Frame => "frame".into(),
         Draw::Circle => "circle".into(),
         Draw::Line => "line".into(),
         Draw::Image(i) => format!("image {}", c.sprites[i].name),
-        Draw::Text | Draw::Centered => format!("text \"{}\"", s.text.chars().take(60).collect::<String>()),
+        Draw::Text | Draw::Centered => format!("text \"{}\"", s.paint.text.chars().take(60).collect::<String>()),
+        Draw::Tiles(_) | Draw::Pick => String::new(),
     }
 }
 
@@ -813,7 +872,15 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         }
         match x.area {
             Some(a) => o["box"] = json!(a),
-            None => o["unseen"] = if x.wrote == 0 { format!("화면 밖이거나 크기가 없음 (자리 {}, {})", x.args[0], x.args[1]) } else { "다른 그림에 모두 가려짐".into() }.into(),
+            None => {
+                o["unseen"] = if x.wrote == 0 { format!("화면 밖이거나 크기가 없음 (자리 {}, {})", x.paint.args[0], x.paint.args[1]) } else { "다른 그림에 모두 가려짐".into() }.into()
+            }
+        }
+        if let Some([layer, depth]) = x.paint.rank {
+            o["sorted"] = json!({ "layer": layer, "depth": depth });
+        }
+        if let Some(c) = x.paint.style.ink {
+            o["flash"] = format!("#{c:06x}").into();
         }
         if x.visible > 0 && x.wrote > x.visible {
             o["covered_part"] = format!("{}%", (x.wrote - x.visible) * 100 / x.wrote).into();
@@ -829,8 +896,9 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         let (mut real, mut ids) = (Canvas::new(n.c.w, n.c.h), Canvas::traced(n.c.w, n.c.h));
         let mut layers = vec![];
         for (k, d) in all.iter().enumerate() {
-            real.command(d.draw, &d.args, &d.text, &n.c.sprites);
-            ids.command(d.draw, &d.args, &d.text, &n.c.sprites);
+            for cv in [&mut real, &mut ids] {
+                cv.paint(d.paint.draw, &d.paint.args, &d.paint.text, &d.paint.style, &n.c.sprites);
+            }
             if ids.px[i] == k as u32 + 1 {
                 let mut o = one(d);
                 o["color"] = format!("#{:06x}", real.px[i]).into();
@@ -840,7 +908,16 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         layers.reverse();
         let count = layers.len();
         layers.truncate(8);
-        return Ok(json!({ "tick": s.tick(), "point": [x, y], "color": format!("#{:06x}", real.px[i]), "painted_by_top_first": layers, "layers": count }));
+        let mut o = json!({ "tick": s.tick(), "point": [x, y], "color": format!("#{:06x}", real.px[i]), "painted_by_top_first": layers, "layers": count });
+        // 카메라가 보여 주는 곳이면 세계의 자리도 (시차와 흔들림은 뺀 값)
+        for d in &n.p.cameras {
+            let [l, t, w, h] = d.window.map(i64::from);
+            if (l..l + w).contains(&x) && (t..t + h).contains(&y) {
+                let from = |a: usize| s.mem()[STATE as usize + d.at + a];
+                o["world"][&d.name] = json!([x - l + from(0), y - t + from(1)]);
+            }
+        }
+        return Ok(o);
     }
     if let Some(what) = what {
         let base = what.split(['[', '.']).next().unwrap();
@@ -866,9 +943,24 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
             }
         } else {
             o["now"] = state[base].clone();
+            let used = |d: &&ir::LayerD| matches!(d.grid, ir::Grid::Map(i) if n.p.maps[i].name == base) || matches!(d.grid, ir::Grid::Array(i) if n.p.arrays[i].name == base);
+            let tiles: Map<String, Value> = n.p.layers.iter().filter(used).filter_map(|d| Some((d.name.clone(), s.tiles(&d.name)?))).collect();
+            if !tiles.is_empty() {
+                o["tiles"] = tiles.into();
+            }
+            // 재생이면 몇 번째 장인지, 언제 끝나는지
+            if let Some((i, a)) = n.p.states.iter().position(|d| d.name == base).and_then(|i| Some((i, n.p.anim(n.p.states[i].ty.kind)?))) {
+                let m = &s.mem()[STATE as usize + i..];
+                let frames = n.p.arrays[a.last].init[m[0] as usize] + 1;
+                let ticks: Vec<i64> = (0..frames).map(|k| n.p.arrays[a.len].init[(m[0] * a.frames + k) as usize]).collect();
+                let once = n.p.arrays[a.once].init[m[0] as usize] == 1;
+                o["playing"] = json!({ "frame": m[1], "ticks_per_frame": ticks, "loops": !once, "done": once && m[3] >= 3 });
+                let of = figures(n.p);
+                o["drawn"] = all.iter().filter(|x| n.figure(&of, x) == Some(i)).take(6).map(&one).collect();
+            }
         }
         // 최근에 무슨 일이 있었는지
-        if s.tick() > 0 && !n.p.maps.iter().any(|m| m.name == base) {
+        if s.tick() > 0 && !n.p.maps.iter().any(|m| m.name == base) && !n.p.cameras.iter().any(|m| m.name == base) && !n.p.layers.iter().any(|m| m.name == base) {
             let mut e = events(s, None, None, &[what.to_string()], usize::MAX)?;
             let v = e["events"].as_array_mut().unwrap();
             o["events_in_last_600_ticks"] = v.len().into();
@@ -885,6 +977,7 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         shown: Value,
         times: usize,
         area: Option<[i64; 4]>,
+        tile: Option<u16>,
     }
     let mut rows: Vec<Row> = vec![];
     for x in &all {
@@ -900,16 +993,19 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
                     (a, b) => a.or(b),
                 };
             }
-            None => rows.push(Row { line: x.line, of, shown: one(x), times: 1, area: x.area }),
+            None => rows.push(Row { line: x.line, of, shown: one(x), times: 1, area: x.area, tile: x.paint.tile.map(|t| t.0) }),
         }
     }
     let count = rows.len();
     let shown: Vec<Value> = rows
         .into_iter()
         .take(MOST)
-        .map(|Row { shown: mut o, times, area, .. }| {
+        .map(|Row { shown: mut o, times, area, tile, .. }| {
             if times > 1 {
                 o["times"] = times.into();
+                if let Some(l) = tile {
+                    o["draw"] = format!("tiles {}", n.c.layers[l as usize].name).into();
+                }
                 o.as_object_mut().unwrap().remove("covered_part");
                 if let Some(a) = area {
                     o.as_object_mut().unwrap().remove("unseen");
@@ -919,7 +1015,7 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
             o
         })
         .collect();
-    let mut o = json!({ "tick": s.tick(), "screen": [n.c.w, n.c.h], "drawn_in_order": shown, "note": "box 는 [x, y, 폭, 높이], 화면의 점 단위. 뒤에 그린 것이 위에 있다" });
+    let mut o = json!({ "tick": s.tick(), "screen": [n.c.w, n.c.h], "drawn_in_order": shown, "note": "box 는 [x, y, 폭, 높이], 화면의 점 단위. 뒤에 있는 것이 위에 칠해졌다. sorted 는 그 순서를 정한 층과 깊이" });
     if count > MOST {
         o["more"] = (count - MOST).into();
     }
@@ -945,7 +1041,9 @@ pub fn compare(a: &Session, b: &Session) -> Result<Value, String> {
         let mut v: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
         let ty = |t: &ir::Ty| if let Kind::Enum(e) = t.kind { format!("{:?}", n.p.enums[e].variants) } else { format!("{:?}", t.kind) };
         for s in &n.p.states {
-            v.insert(s.name.clone(), (at, 1, ty(&s.ty)));
+            if !ir::made(&s.name) {
+                v.insert(s.name.clone(), (at, 1, ty(&s.ty)));
+            }
             at += 1;
         }
         for x in n.p.arrays.iter().filter(|x| !x.konst) {
@@ -1102,7 +1200,7 @@ mod tests {
                     let real = screen(&mut b);
                     assert_eq!(all.iter().map(|x| x.visible as usize).sum::<usize>(), ids.px.iter().filter(|p| **p > 0).count());
                     let mut again = Canvas::new(s.c.w, s.c.h);
-                    all.iter().for_each(|x| again.command(x.draw, &x.args, &x.text, &s.c.sprites));
+                    all.iter().for_each(|x| again.paint(x.paint.draw, &x.paint.args, &x.paint.text, &x.paint.style, &s.c.sprites));
                     assert!(again.px == real && a.mem == b.mem, "{tag}");
                 }
             }

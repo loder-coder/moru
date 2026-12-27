@@ -60,6 +60,9 @@ pub enum I {
     TextLit(u32),
     TextNum(Reg),
     Draw(Draw, Reg),
+    /// 묶음의 시작. 그 값들은 이 레지스터부터
+    Begin(Scope, Reg),
+    End,
     /// 0이면 위반
     Check(Reg, u32),
     /// 범위 밖이면 위반
@@ -92,6 +95,77 @@ pub struct SaveL {
     pub hi: i64,
     /// enum이면 값의 이름들. 순서가 바뀌어도 저장 파일을 읽을 수 있다
     pub names: Vec<String>,
+}
+
+/// 타일 층
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LayerL {
+    pub name: String,
+    pub w: i64,
+    pub h: i64,
+    pub right: [i64; 2],
+    pub down: [i64; 2],
+    /// 칸의 꼭짓점에서 본 칸의 네모: 왼쪽, 위, 오른쪽, 아래
+    pub cell: [i64; 4],
+    /// 가장 큰 그림까지 담는 네모
+    pub reach: [i64; 4],
+    /// 칸마다 kinds 의 번호 + 1, 빈 칸은 0. 바뀌는 배열이면 비었다
+    pub cells: Vec<u16>,
+    /// 바뀌는 배열: 메모리의 자리와, (가장 작은 값, 거기서부터 값마다 kinds 의 번호 + 1)
+    pub live: Option<(u32, i64, Vec<u16>)>,
+    pub kinds: Vec<Vec<Pic>>,
+}
+
+impl LayerL {
+    /// 칸의 네모 안에서 그림의 자리: 아래 가운데에 맞춘다
+    pub fn place(&self, w: i64, h: i64) -> [i64; 2] {
+        let [l, _, r, b] = self.cell;
+        [l + (r - l - w).div_euclid(2), b - h]
+    }
+
+    fn new(p: &Program, d: &LayerD, arr: &[u32]) -> LayerL {
+        let corner = |a: usize, x: i64, y: i64| x * d.right[a] + y * d.down[a];
+        let ends = |a: usize| {
+            let v = [0, corner(a, 1, 0), corner(a, 0, 1), corner(a, 1, 1)];
+            (*v.iter().min().unwrap(), *v.iter().max().unwrap())
+        };
+        let ((l, r), (t, b)) = (ends(0), ends(1));
+        let mut o = LayerL {
+            name: d.name.clone(),
+            w: d.w,
+            h: d.h,
+            right: d.right,
+            down: d.down,
+            cell: [l, t, r, b],
+            reach: [l, t, r, b],
+            cells: vec![],
+            live: None,
+            kinds: d.kinds.iter().map(|k| k.pics.clone()).collect(),
+        };
+        for s in o.kinds.iter().flatten().filter_map(|x| if let Pic::Sprite(s) = x { Some(&p.sprites[*s]) } else { None }) {
+            let [x, y] = o.place(s.w, s.h);
+            o.reach = [o.reach[0].min(x), o.reach[1].min(y), o.reach[2].max(x + s.w), b];
+        }
+        let shown = |v: i64| d.kinds.iter().position(|k| k.id == v && !k.pics.is_empty()).map_or(0, |i| i as u16 + 1);
+        match d.grid {
+            Grid::Map(m) => o.cells = p.maps[m].cells.iter().map(|v| shown(*v)).collect(),
+            Grid::Array(a) if p.arrays[a].konst => o.cells = p.arrays[a].init.iter().map(|v| shown(*v)).collect(),
+            Grid::Array(a) => {
+                let ids = || d.kinds.iter().map(|k| k.id);
+                let (lo, hi) = (ids().min().unwrap_or(0), ids().max().unwrap_or(0));
+                o.live = Some((arr[a], lo, (lo..=hi).map(shown).collect()));
+            }
+        }
+        o
+    }
+
+    /// 한 화면에 보일 수 있는 칸의 가장 많은 수 (어림)
+    fn most(&self, w: i64, h: i64) -> u64 {
+        let [l, t, r, b] = self.reach;
+        let area = (self.right[0] * self.down[1] - self.right[1] * self.down[0]).abs().max(1);
+        let near = (w + (r - l) * 2) * (h + (b - t) * 2) / area + self.w + self.h;
+        near.min(self.w * self.h) as u64
+    }
 }
 
 /// 문장 하나가 어느 줄에서 왔고 무엇에 싸여 있는가. 실행에는 쓰지 않고 지켜볼 때만 읽는다 (watch.rs)
@@ -143,7 +217,9 @@ pub struct Code {
     pub sounds: Vec<SoundD>,
     pub musics: Vec<MusicD>,
     pub saves: Vec<SaveL>,
+    pub layers: Vec<LayerL>,
     pub start: usize,
+    pub settle: usize,
     pub systems: Vec<usize>,
     pub draw: usize,
     pub system_names: Vec<(String, Loc)>,
@@ -180,7 +256,8 @@ struct Gen<'a> {
     max: Reg,
     cost: u64,
     arr: Vec<u32>,
-    map: Vec<u32>,
+    /// 식이 읽는 맵만 싣는다. 그리기만 하는 맵은 층이 더 작게 갖고 있다
+    map: Vec<Option<u32>>,
     fns: Vec<usize>,
     fn_cost: Vec<u64>,
     acts: Vec<usize>,
@@ -221,11 +298,7 @@ pub fn compile(p: &Program, checked: bool) -> Code {
             c.init.extend(&a.init);
         }
     }
-    let mut map = vec![];
-    for m in &p.maps {
-        map.push(c.rom.len() as u32);
-        c.rom.extend(&m.cells);
-    }
+    c.layers = p.layers.iter().map(|d| LayerL::new(p, d, &arr)).collect();
     for q in &p.pools {
         let stride = q.fields.len() as u32 + 1;
         let count = c.init.len() as u32;
@@ -243,7 +316,7 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         max: 0,
         cost: 0,
         arr,
-        map,
+        map: vec![None; p.maps.len()],
         fns: vec![usize::MAX; p.fns.len()],
         fn_cost: vec![0; p.fns.len()],
         acts: vec![usize::MAX; p.actions.len()],
@@ -258,6 +331,7 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         g.action(i);
     }
     g.c.start = g.body(&p.start);
+    g.c.settle = g.body(&p.settle);
     let mut worst = 0;
     for s in &p.systems {
         g.cost = 0;
@@ -434,7 +508,7 @@ impl<'a> Gen<'a> {
                         calls(b, out);
                     }
                     S::Match(_, v) => v.iter().for_each(|x| calls(&x.1, out)),
-                    S::ForPool { body, .. } | S::ForRange { body, .. } => calls(body, out),
+                    S::ForPool { body, .. } | S::ForRange { body, .. } | S::Scope(_, _, body) => calls(body, out),
                     S::Spawn(_, _, b) => calls(b, out),
                     _ => {}
                 }
@@ -576,7 +650,12 @@ impl<'a> Gen<'a> {
                 self.emit(I::Const(k, d.w));
                 self.emit(I::Mul(k, y, k));
                 self.emit(I::Add(k, k, x));
-                self.emit(I::RomAt(to, self.map[*m], k));
+                let rom = &mut self.c.rom;
+                let at = *self.map[*m].get_or_insert_with(|| {
+                    rom.extend(&d.cells);
+                    (rom.len() - d.cells.len()) as u32
+                });
+                self.emit(I::RomAt(to, at, k));
             }
             K::Count(q) => {
                 let a = self.c.pools[*q].count;
@@ -928,6 +1007,21 @@ impl<'a> Gen<'a> {
                 }
                 self.emit(I::Draw(*d, base));
                 self.cost += 60; // 그리기 한 번의 대략적인 무게
+                if let Draw::Tiles(i) = d {
+                    self.cost += self.c.layers[*i].most(self.p.w, self.p.h) * 20;
+                }
+            }
+            S::Scope(Scope::Made, _, body) => self.inner(line, body),
+            S::Scope(s, es, body) => {
+                let base = self.next;
+                for x in es {
+                    let r = self.tmp();
+                    self.ev(x, r);
+                }
+                self.emit(I::Begin(*s, base));
+                self.next = base;
+                self.inner(line, body);
+                self.emit(I::End);
             }
         }
     }

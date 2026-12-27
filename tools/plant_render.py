@@ -1,0 +1,130 @@
+# 화면을 만드는 코드(정렬, 카메라, 타일, 애니메이션)에 결함을 심고 tests/render.rs 가 잡는지 본다.
+# "증명:" 은 엔진이 풀어 쓴 문장을 증명기가 빠뜨리는 결함이고, src/tests.rs 의 무작위 프로그램 시험이 잡아야 한다.
+#
+#   python tools/plant_render.py            프로젝트 폴더에서. 2분 안쪽
+#   python tools/plant_render.py 카메라      이름에 그 말이 들어간 것만
+#
+# 결함을 하나씩 심고 다시 컴파일하는 대신, 모두 스위치로 넣어 한 번만 빌드하고 MORU_PLANT 로 하나씩 켠다.
+# 원본은 건드리지 않고 target/plant_render 의 사본에서만 작업한다.
+import json, os, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+
+sys.stdout.reconfigure(encoding="utf-8")
+src = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+work = os.path.join(src, "target", "plant_render")
+SCENE, VIS, CODE, CHECK, SESSION, IR, VC = "src/scene.rs", "src/check/visual.rs", "src/code.rs", "src/check.rs", "src/session.rs", "src/ir.rs", "src/vc.rs"
+
+# 이름, 파일, 자리(하나뿐이어야 한다), 자리 안에서 바꿀 식, 틀린 식
+PLANTS = [
+    ("정렬: 층을 잊음", SCENE, "(layer as u128) << 96", "(layer as u128) << 96", "0"),
+    ("정렬: 음수 깊이가 맨 위로", SCENE, "((depth as u64 ^ 1 << 63) as u128)", "(depth as u64 ^ 1 << 63)", "(depth as u64)"),
+    ("정렬: 같은 깊이의 순서가 거꾸로", SCENE, "self.keys.push(key(pen.layer, depth, self.queue.len()));", "depth, self.queue.len()", None),
+    ("정렬: 적은 깊이를 카메라만큼 옮김", SCENE, "pen.depth.unwrap_or(foot)", "pen.depth.unwrap_or(foot)", "pen.depth.map(|d| d.saturating_sub(pen.from[1])).unwrap_or(foot)"),
+    ("정렬: 기본 깊이가 위쪽 끝", SCENE, "span(d, &a, text, sprites)[3] } else", "span(d, &a, text, sprites)[3]", "span(d, &a, text, sprites)[1]"),
+    ("보이는 것: 왼쪽 끝에 한 점 걸친 것을 버림", SCENE, "x1 <= l ||", "x1 <= l", "x1 <= l + 1"),
+    ("보이는 것: 아래 끝에 한 점 걸친 것을 버림", SCENE, "y0 >= b ||", "y0 >= b", "y0 >= b - 1"),
+    ("카메라: 창 밖에도 그림", SCENE, "[l.max(x), t.max(y), r.min(x + w), b.min(y + h)]", "[l.max(x), t.max(y), r.min(x + w), b.min(y + h)]", "[l, t, r, b]"),
+    ("카메라: 창의 자리를 잊음", SCENE, "[v[0].saturating_sub(x), v[1].saturating_sub(y)]", "[v[0].saturating_sub(x), v[1].saturating_sub(y)]", "v"),
+    ("타일: 오른쪽 끝의 칸을 빠뜨림", SCENE, "(hi - from - 1).div_euclid(step)", "(hi - from - 1).div_euclid(step)", "(hi - from - 1).div_euclid(step) - 1"),
+    ("타일: 왼쪽 끝의 칸을 빠뜨림", SCENE, "(lo - from).div_euclid(step) + 1", "(lo - from).div_euclid(step) + 1", "(lo - from).div_euclid(step) + 2"),
+    ("타일: 칸보다 큰 그림을 잊음", CODE, "[o.reach[0].min(x), o.reach[1].min(y), o.reach[2].max(x + s.w), b]", "[o.reach[0].min(x), o.reach[1].min(y), o.reach[2].max(x + s.w), b]", "o.reach"),
+    ("타일: 번갈기를 가로로만", SCENE, "(x + y) as usize % v.len()", "(x + y) as usize", "x as usize"),
+    ("타일: 그림을 칸의 왼쪽에 맞춤", CODE, "(r - l - w).div_euclid(2)", "(r - l - w).div_euclid(2)", "0"),
+    ("타일: 그림을 칸의 위에 맞춤", CODE, "b - h]", "b - h", "self.cell[1]"),
+    ("타일: 깊이가 칸의 위쪽", SCENE, "corner[1].saturating_add(l.right[1].max(l.down[1]))", "corner[1].saturating_add(l.right[1].max(l.down[1]))", "corner[1]"),
+    ("타일: 바뀌는 판에서 음수 값을 놓침", SCENE, "usize::try_from(mem[*from as usize + i] - lo)", "mem[*from as usize + i] - lo", "mem[*from as usize + i]"),
+    ("타일: 막힘이 마지막 점을 안 봄", VIS, ".chain([n - 1]).collect::<BTreeSet<i64>>()", "n - 1", "0"),
+    ("타일: 맵의 오른쪽 밖을 한 점 늦게 앎", VIS, "num(d.w * tw - size[0], loc)", "d.w * tw - size[0]", "d.w * tw - size[0] + 1"),
+    ("타일: 맵의 위쪽 밖을 모름", VIS, "op(Op::Lt, y.clone(), num(0, loc))", "num(0, loc)", "num(-1, loc)"),
+    ("카메라: 시차의 분자와 분모가 바뀜", VIS, "op(Op::Div, op(Op::Mul, at, num(*a, loc)), num(*b, loc))", "op(Op::Div, op(Op::Mul, at, num(*a, loc)), num(*b, loc))", "op(Op::Div, op(Op::Mul, at, num(*b, loc)), num((*a).max(1), loc))"),
+    ("카메라: 작은 세계를 왼쪽 위에 붙임", VIS, "op(Op::Add, lo, op(Op::Div, spare, num(2, loc)))", "num(2, loc)", "num(1 << 30, loc)"),
+    ("카메라: 봐주는 네모가 두 배", VIS, "let half = op(Op::Div, each(v, axis), num(2, loc));", "num(2, loc)", "num(1, loc)"),
+    ("카메라: 부드럽게 가다 못 미쳐 섬", VIS, "num(ease[axis] - 1, loc)", "ease[axis] - 1", "0"),
+    ("카메라: 왼쪽으로는 빠르기 제한이 없음", VIS, "step = clamp(step, op(Op::Sub, num(0, loc), most.clone()), most);", "op(Op::Sub, num(0, loc), most.clone())", "num(-FAR, loc)"),
+    ("카메라: snap 을 무시", VIS, "Some(v) => when(v[0].clone(), there, go),", "v[0].clone()", "lit(0, Kind::Bool, loc)"),
+    ("카메라: 세계의 끝을 무시", VIS, "let inside = clamp(e, lo.clone(), op(Op::Add, lo.clone(), spare.clone()));", "lo.clone(), op", None),
+    ("카메라: 흔들림의 크기가 안 줄어듦", VIS, "clamp(v[0].clone(), num(0, loc), num(SHAKE, loc))", "v[0].clone()", "num(9, loc)"),
+    ("카메라: 흔들리지 않음", VIS, "op(Op::Add, state(axis), state(2 + axis))", "op(Op::Add, state(axis), state(2 + axis))", "state(axis)"),
+    ("카메라: 값을 바꿔 넣은 뒤 자리를 안 잡음", SESSION, "!set.is_empty() && broken.is_none()", "!set.is_empty()", "false"),
+    ("카메라: 게임보다 먼저 움직임", CHECK, "self.p.systems.extend(follow);", "extend(follow)", None),
+    ("재생: 장마다 한 틱 더 머무름", VIS, "branch(op(Op::Lt, t, len), stay, vec![turn])", "Op::Lt", "Op::Le"),
+    ("재생: 돌아온 것을 다음 장으로 알림", VIS, "h.set(FRAME, zero.clone(), loc), news(num(2, loc))]", "num(2, loc)", "num(1, loc)"),
+    ("재생: 끝났다고 틱마다 알림", VIS, "let end = vec![news(over(num(3, loc)))];", "over(num(3, loc))", "num(3, loc)"),
+    ("재생: 같은 클립도 처음부터", VIS, "S::If(op(Op::Ne, now, v), then, vec![])", "op(Op::Ne, now, v)", "op(Op::Or, op(Op::Ne, now, v), lit(1, Kind::Bool, loc))"),
+    ("재생: 바꿀 때 시계를 안 돌려놓음", VIS, "[FRAME, CLOCK, NEWS].map(", "[FRAME, CLOCK, NEWS]", "[FRAME, FRAME, NEWS]"),
+    ("재생: 바꿀 때 소식을 안 지움", VIS, "|n| h.set(n, num(0, loc), loc)", "num(0, loc)", "(if n == NEWS { h.get(NEWS, loc) } else { num(0, loc) })"),
+    ("재생: 멈춰도 장이 넘어감", VIS, "branch(c.clone(), vec![go]", "c.clone()", "lit(1, Kind::Bool, loc)"),
+    ("재생: 빠르기의 나머지를 버림", VIS, "clamp(op(Op::Sub, t.clone(), len.clone()), zero.clone(), step)", "clamp(op(Op::Sub, t.clone(), len.clone()), zero.clone(), step)", "zero.clone()"),
+    ("재생: 뒤집힌 클립을 안 뒤집음", VIS, "map(|n| n ^ 1)", "n ^ 1", "*n"),
+    ("재생: 장마다의 틱을 첫 장으로 통일", VIS, "v[k.min(v.len() - 1)].clamp(1, LONG)", "k.min(v.len() - 1)", "0"),
+    ("재생: 태어날 때 둘째 장부터", CHECK, "vals.push(lit(fresh(name), ty.kind, loc));", "fresh(name)", '((name.ends_with(".frame") && ty.hi > 0) as i64)'),
+    ("재생: system 들보다 나중에 넘어감", CHECK, "self.p.systems.splice(0..0, play);", "splice(0..0, play)", None),
+    ("효과: 반짝임이 한 틱 더 감", VIS, "let on = op(Op::Gt, h.get(self.spot(\"flash\"), loc), num(0, loc));", "Op::Gt", "Op::Ge"),
+    ("효과: 깜빡임이 반짝임을 가림", VIS, "            if u.flash {\n                // 맞는", "u.flash", "false"),
+    ("효과: 색을 안 바꿈", VIS, "clamp(color, num(0, loc), num(0xffffff, loc))", "color", "num(0xff0000, loc)"),
+    ("효과: flash 묶음이 조건을 안 봄", SCENE, "Scope::Flash if v[1] != 0", "v[1] != 0", "true"),
+    ("효과: 깜빡임이 끝나도 숨음", VIS, "num(8, loc)), num(4, loc))", "num(4, loc)", "num(0, loc)"),
+    ("보고: 엔진의 칸이 상태에 섞임", IR, '!made(name) || name.ends_with(".frame")', '!made(name) || name.ends_with(".frame")', "true"),
+    ("증명: 반복 안의 묶음이 바꾼 것을 잊음", VC, "S::Scope(_, _, body) => self.mods(body, locals, m, inner),", "S::Scope", None),
+    ("증명: 묶음 안의 문장을 건너뜀", VC, "                self.block(w, body);\n            }\n", "self.block", None),
+]
+SPECIAL = {
+    "증명: 반복 안의 묶음이 바꾼 것을 잊음": ("| S::Scope(_, _, body) => self.mods(body, locals, m, inner),", "=> self.mods(body, locals, m, inner), S::Scope(..) if crate::plant(N) => {} S::Scope(_, _, body) => self.mods(body, locals, m, inner),"),
+    "증명: 묶음 안의 문장을 건너뜀": ("                for e in es {\n                    self.ev(w, e);\n                }\n                self.block(w, body);", "                for e in es {\n                    self.ev(w, e);\n                }\n                if !crate::plant(N) { self.block(w, body); }"),
+    "정렬: 같은 깊이의 순서가 거꾸로": ("self.keys.push(key(pen.layer, depth, self.queue.len()));", "self.keys.push(key(pen.layer, if crate::plant(N) { depth * 1024 - self.queue.len() as i64 } else { depth }, self.queue.len()));"),
+    "카메라: 세계의 끝을 무시": ("let inside = clamp(e, lo.clone(), op(Op::Add, lo.clone(), spare.clone()));", "let inside = if crate::plant(N) { e } else { clamp(e, lo.clone(), op(Op::Add, lo.clone(), spare.clone())) };"),
+    "카메라: 게임보다 먼저 움직임": ("self.p.systems.extend(follow);", "if crate::plant(N) { self.p.systems.splice(0..0, follow); } else { self.p.systems.extend(follow); }"),
+    "재생: system 들보다 나중에 넘어감": ("self.p.systems.splice(0..0, play);", "if crate::plant(N) { self.p.systems.extend(play); } else { self.p.systems.splice(0..0, play); }"),
+}
+
+for d in ["src", "assets", "template", "skill", "docs", "examples", "genres", "tests", "benches"]:
+    shutil.copytree(os.path.join(src, d), os.path.join(work, d), dirs_exist_ok=True)
+for f in ["Cargo.toml", "Cargo.lock", "THIRD_PARTY_NOTICES.md"]:
+    shutil.copy(os.path.join(src, f), work)
+texts = {}
+lost = []
+for i, (name, file, at, a, b) in enumerate(PLANTS, 1):
+    if file not in texts:
+        texts[file] = open(os.path.join(work, file), encoding="utf-8").read()
+    if name in SPECIAL:
+        at, new = SPECIAL[name][0], SPECIAL[name][1].replace("N", str(i), 1)
+    else:
+        new = at.replace(a, f"(if crate::plant({i}) {{ {b} }} else {{ {a} }})", 1)
+    if texts[file].count(at) != 1:
+        lost.append(f"{name} ({texts[file].count(at)}곳)")
+        continue
+    texts[file] = texts[file].replace(at, new)
+if lost:
+    sys.exit("자리를 못 찾음: " + ", ".join(lost))
+for f, s in texts.items():
+    open(os.path.join(work, f), "w", encoding="utf-8", newline="\n").write(s)
+with open(os.path.join(work, "src/lib.rs"), "a", encoding="utf-8", newline="\n") as f:
+    f.write('\npub fn plant(n: usize) -> bool {\n    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n    *ON.get_or_init(|| std::env::var("MORU_PLANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) == n\n}\n')
+
+t = time.time()
+r = subprocess.run(["cargo", "test", "--release", "--lib", "--test", "render", "--no-run", "--message-format=json"], cwd=work, capture_output=True)
+exe = {m["target"]["name"]: m["executable"] for m in map(json.loads, r.stdout.decode("utf-8").splitlines()) if m.get("executable")}
+if len(exe) != 2:
+    msgs = [m["message"]["rendered"] for m in map(json.loads, r.stdout.decode("utf-8").splitlines()) if m.get("reason") == "compiler-message" and m["message"]["level"] == "error"]
+    sys.exit("컴파일 실패\n" + "\n".join(msgs)[:3000])
+print(f"빌드 {time.time() - t:.0f}초", flush=True)
+
+
+def run(i):
+    proof = i > 0 and PLANTS[i - 1][0].startswith("증명:")
+    try:
+        r = subprocess.run([exe["moru"], "playback_and_cameras"] if proof else [exe["render"], "--test-threads=3"], cwd=work, capture_output=True, env={**os.environ, "MORU_PLANT": str(i)}, timeout=120)
+    except subprocess.TimeoutExpired:
+        return i, ["시간 초과"]
+    out = r.stdout.decode("utf-8", "replace")
+    return i, [l.split()[1] for l in out.splitlines() if l.startswith("test ") and l.endswith("FAILED")]
+
+
+want = sys.argv[1:]
+todo = [0] + [i for i, p in enumerate(PLANTS, 1) if not want or any(w in p[0] for w in want)]
+caught = 0
+with ThreadPoolExecutor(2) as ex:
+    for i, failed in ex.map(run, todo):
+        caught += bool(failed) and i > 0
+        print("기준" if i == 0 else "잡음" if failed else "놓침", PLANTS[i - 1][0] if i else "(결함 없음)", "|", ", ".join(failed[:3]) + (f" 외 {len(failed) - 3}" if len(failed) > 3 else ""), flush=True)
+print(f"{len(todo) - 1}종 중 {caught}종 잡음 ({time.time() - t:.0f}초)")

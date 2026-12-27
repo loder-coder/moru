@@ -142,6 +142,25 @@ pub enum S {
     /// 배경 음악을 바꾼다. None이면 끈다
     Music(Option<usize>),
     Draw(Draw, Vec<E>, Vec<Part>),
+    /// 안의 문장들을 한 가지 뜻으로 묶는다
+    Scope(Scope, Vec<E>, Vec<St>),
+}
+
+/// 묶음의 뜻. 묶음마다 앞의 식들이 하나의 값씩 준다. 상태에는 아무 일도 하지 않는다
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Scope {
+    /// 문장 하나를 엔진이 여럿으로 풀어 쓴 것
+    Made,
+    /// 세계의 좌표로 그린다: (왼쪽 위의 x, y). 화면의 이 네모(x, y, 폭, 높이) 안에만
+    View([i16; 4]),
+    /// 안의 그림들을 (층, 깊이, 그린 순서)로 줄 세운다
+    Sorted,
+    /// (깊이)
+    Depth,
+    /// (층)
+    Layer,
+    /// (색, 켜졌는가) 안의 그림들을 한 색으로
+    Flash,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -154,6 +173,10 @@ pub enum Draw {
     Image(usize),
     Text,
     Centered,
+    /// 타일 층 (x, y)
+    Tiles(usize),
+    /// 애니메이션의 한 장 (x, y, 뒤집기, 그림 번호 * 2 + 뒤집기)
+    Pick,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +273,97 @@ pub enum Beat {
     /// k 킥, s 스네어, h 하이햇
     Hit(char),
 }
+/// 카메라. 자리는 엔진이 만든 상태에 있다
+#[derive(Clone, Debug)]
+pub struct CameraD {
+    pub name: String,
+    /// x 의 state 번호. 다음이 y, 흔들리면 그다음이 흔들림의 x, y, 시계
+    pub at: usize,
+    pub shakes: bool,
+    /// 화면에서 보이는 자리: x, y, 폭, 높이
+    pub window: [i16; 4],
+    pub text: String,
+}
+/// 애니메이션: 클립의 이름들이 enum 하나다. 그 타입의 state 와 풀의 필드는 재생을 함께 갖는다
+#[derive(Clone, Debug)]
+pub struct AnimD {
+    pub name: String,
+    /// enum 의 번호
+    pub of: usize,
+    pub w: i64,
+    pub h: i64,
+    /// 가장 긴 클립의 장 수. 표는 클립마다 이만큼씩이다
+    pub frames: i64,
+    /// 가장 오래 머무는 장의 틱
+    pub most: i64,
+    /// 표들(arrays 의 번호). 장마다: 그림 * 2 + 뒤집기, 머무는 틱
+    pub pic: usize,
+    pub len: usize,
+    /// 클립마다: 마지막 장, 한 번만 도는가
+    pub last: usize,
+    pub once: usize,
+    pub text: String,
+}
+/// 재생에 필요한 칸은 쓰는 게임에서만 만든다
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Uses {
+    pub speed: bool,
+    pub flash: bool,
+    pub blink: bool,
+}
+impl Program {
+    /// 이 종류의 값이 애니메이션인가
+    pub fn anim(&self, k: Kind) -> Option<&AnimD> {
+        self.anims.iter().find(|a| Kind::Enum(a.of) == k)
+    }
+}
+
+/// 타일 층: 격자의 글자나 값마다 그림. 여러 층이 같은 격자를 나누어 그릴 수 있다
+#[derive(Clone, Debug)]
+pub struct LayerD {
+    pub name: String,
+    pub grid: Grid,
+    pub w: i64,
+    pub h: i64,
+    /// 오른쪽으로 한 칸, 아래로 한 칸 갔을 때의 거리 (x, y)
+    pub right: [i64; 2],
+    pub down: [i64; 2],
+    pub kinds: Vec<TileD>,
+    pub text: String,
+}
+impl LayerD {
+    pub fn square(&self) -> bool {
+        self.right[1] == 0 && self.down[0] == 0
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grid {
+    Map(usize),
+    /// 게임이 바꿀 수 있는 배열
+    Array(usize),
+}
+#[derive(Clone, Debug)]
+pub struct TileD {
+    pub id: i64,
+    /// 여럿이면 칸의 (x + y) 번째를 돌아가며
+    pub pics: Vec<Pic>,
+    pub solid: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Pic {
+    Sprite(usize),
+    /// 칸을 한 색으로 채운다
+    Color(u32),
+}
+/// 엔진이 만든 이름인가. 게임이 지은 이름에는 점도 괄호도 없다
+pub fn made(name: &str) -> bool {
+    name.contains(['.', '('])
+}
+/// AI 에게 보일 값인가. 엔진이 가진 것 가운데는 애니메이션의 몇 번째 장인지만 보인다
+pub fn shown(name: &str) -> bool {
+    !made(name) || name.ends_with(".frame")
+}
+
 #[derive(Clone, Debug)]
 pub struct FnD {
     pub name: String,
@@ -346,11 +460,17 @@ pub struct Program {
     pub sprites: Vec<SpriteD>,
     pub sounds: Vec<SoundD>,
     pub musics: Vec<MusicD>,
+    pub cameras: Vec<CameraD>,
+    pub layers: Vec<LayerD>,
+    pub anims: Vec<AnimD>,
+    pub uses: Uses,
     pub fns: Vec<FnD>,
     pub actions: Vec<ActD>,
     /// tick 순서
     pub systems: Vec<SysD>,
     pub start: Body,
+    /// 카메라를 가야 할 자리에 바로 둔다. start 의 끝에도 들어 있다
+    pub settle: Body,
     pub draw: Body,
     pub intents: Vec<IntentD>,
     pub rules: Vec<RuleD>,
@@ -412,7 +532,7 @@ pub fn stmts<'a>(b: &'a [St], f: &mut dyn FnMut(&'a St)) {
                 stmts(b, f);
             }
             S::Match(_, v) => v.iter().for_each(|x| stmts(&x.1, f)),
-            S::ForPool { body, .. } | S::ForRange { body, .. } | S::Spawn(_, _, body) => stmts(body, f),
+            S::ForPool { body, .. } | S::ForRange { body, .. } | S::Spawn(_, _, body) | S::Scope(_, _, body) => stmts(body, f),
             _ => {}
         }
     }
@@ -446,9 +566,9 @@ pub fn exprs<'a>(b: &'a [St], f: &mut dyn FnMut(&'a E)) {
                 keep.iter().for_each(&mut *f);
                 exprs(body, f);
             }
-            S::Spawn(_, es, els) => {
+            S::Spawn(_, es, body) | S::Scope(_, es, body) => {
                 es.iter().for_each(&mut *f);
-                exprs(els, f);
+                exprs(body, f);
             }
             S::Do(_, es) => es.iter().for_each(&mut *f),
             S::Draw(_, es, parts) => {

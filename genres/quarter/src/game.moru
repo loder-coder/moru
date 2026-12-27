@@ -1,5 +1,5 @@
-// 장르 시험: 쿼터뷰. 월드는 네모난 격자이고, 화면은 iso 함수 두 개로 비스듬히 본다. 엔진은 쿼터뷰를 모른다.
-// 충돌과 규칙은 모두 월드에서 하고, 화면에서는 깊이(x + y) 순서로 그린다.
+// 장르 시험: 쿼터뷰. 월드는 네모난 격자이고, 화면은 iso 함수 두 개로 비스듬히 본다. 엔진은 쿼터뷰를 모른다:
+// 타일은 한 칸 갈 때의 거리로, 정렬은 발이 화면에서 닿는 줄로 말한다. 충돌과 규칙은 모두 월드에서 한다.
 
 game "장르 시험: 쿼터뷰" { screen 160 120 scale 4 fps 60 }
 
@@ -29,9 +29,10 @@ state {
   y: int[0 to W - B] = 36
   back: bool = false             // 등을 보이는가
   left: bool = false
-  step: int[0 to 15] = 0
+  look: hero = hero.front
 }
 pool gems[3] { x: int[0 to W - B]  y: int[0 to W - B] }
+pool sparks[3] { x: int[0 to W - B]  y: int[0 to W - B]  look: spark }
 
 sprite floor {
   "..............BSSB.............."
@@ -98,6 +99,23 @@ sprite front1 { "..YYYY.." ".YYYYYY." ".YPPPPY." ".PKPPKP." "..PPPP.." ".VVVVVV.
 sprite back0 { "..YYYY.." ".YYYYYY." ".YYYYYY." ".YYYYYY." "..YYYY.." ".VVVVVV." "PVVVVVVP" ".VVVVVV." "..VVVV.." "..N..N.." "..N..N.." "..K..K.." }
 sprite back1 { "..YYYY.." ".YYYYYY." ".YYYYYY." ".YYYYYY." "..YYYY.." ".VVVVVV." "PVVVVVVP" ".VVVVVV." "..VVVV.." "..N..N.." ".KN..N.." ".....K.." }
 sprite gem { "...CC..." "..CWCC.." ".CWCCCC." "..CCCC.." "...CC..." }
+sprite spark0 { "........" "........" "...W...." "..WCW..." "...W...." "........" "........" "........" }
+sprite spark1 { "........" "...C...." ".C...C.." "...W...." ".C...C.." "...C...." "........" "........" }
+sprite spark2 { "S..S..S." "........" "........" "S.....S." "........" "........" "S..S..S." "........" }
+
+anim hero when mode == Mode.Play {
+  front = front0
+  back = back0
+  front_walk = [front0, front1] every 8
+  back_walk = [back0, back1] every 8
+}
+anim spark { burst = [spark0, spark1, spark2] every [4, 4, 6] once }
+
+tiles ground = level right (T, T / 2) down (0 - T, T / 2) { '.', '#' = floor }
+tiles pillars = level right (T, T / 2) down (0 - T, T / 2) { '#' = pillar }
+
+camera view { follow: (iso_x(x, y), iso_y(x, y))  bounds: (-160, -30, 320, 210) }
+
 sound pick { freq: 780, slide: 500, ms: 130, volume: 30 }
 
 fn iso_x(wx: int[-16 to 176], wy: int[-16 to 176]) -> int[-192 to 192] = wx - wy
@@ -114,7 +132,7 @@ start {
 }
 
 // 화면의 위쪽은 월드의 (-1, -1) 방향이다. 축마다 따로 움직여서 벽을 타고 미끄러진다
-system walk when mode == Mode.Play writes x, y, back, left, step {
+system walk when mode == Mode.Play writes x, y, back, left, look {
   let u = held(Key.Up)
   let d = held(Key.Down)
   let l = held(Key.Left)
@@ -125,33 +143,29 @@ system walk when mode == Mode.Play writes x, y, back, left, step {
   if free(x, clamp(y + dy, 0, W - B)) { y = clamp(y + dy, 0, W - B) }
   if u != d { back = u }
   if l != r { left = l }
-  step = if u or d or l or r then (step + 1) % 16 else 0
+  let going = u or d or l or r
+  look = if back then (if going then hero.back_walk else hero.back) else if going then hero.front_walk else hero.front
 }
 
-system pick_up when mode == Mode.Play writes gems, mode {
-  for g in gems { if overlap(x, y, B, B, g.x, g.y, B, B) { kill g  play pick } }
+system pick_up when mode == Mode.Play writes gems, sparks, mode {
+  for g in gems { if overlap(x, y, B, B, g.x, g.y, B, B) { spawn sparks { x: g.x, y: g.y, look: spark.burst } else { }  kill g  play pick } }
   if count(gems) == 0 { mode = Mode.Win }
 }
 
-tick { walk pick_up }
+system fade writes sparks { for s in sparks { if s.look.ended { kill s } } }
+
+tick { walk pick_up fade }
 
 draw {
   background(#ink)
-  let hx = iso_x(x, y)
-  let hy = iso_y(x, y)
-  let cx = clamp(hx - 80, -160, 0)
-  let cy = clamp(hy - 60, -30, 60)
-  for ty in 0 to N - 1 { for tx in 0 to N - 1 { image(floor, iso_x(tx * T, ty * T) - 16 - cx, iso_y(tx * T, ty * T) - cy) } }
-  // 깊이 = 발 가운데의 x + y. 기둥 칸의 가운데 깊이는 16 * (줄 + 1)
-  for row in 0 to 2 * N - 1 {      // 맨 아래 구석에 선 것의 깊이까지
-    for g in gems { if (g.x + g.y + B) / T == row { image(gem, iso_x(g.x, g.y) - 4 - cx, iso_y(g.x, g.y) - 2 - cy) } }
-    if (x + y + B) / T == row {
-      if back { if step < 8 { image(back0, hx - 4 - cx, hy - 5 - cy, left) } else { image(back1, hx - 4 - cx, hy - 5 - cy, left) } }
-      else { if step < 8 { image(front0, hx - 4 - cx, hy - 5 - cy, left) } else { image(front1, hx - 4 - cx, hy - 5 - cy, left) } }
-    }
-    for tx in 0 to N - 1 {
-      let ty = row - tx
-      if ty >= 0 and ty < N { if level[tx, ty] == '#' { image(pillar, iso_x(tx * T, ty * T) - 16 - cx, iso_y(tx * T, ty * T) - 24 - cy) } }
+  in view {
+    tiles(ground)
+    // 깊이는 발 가운데가 화면에서 닿는 줄. 기둥 타일은 칸의 가운데가 깊이다
+    sorted {
+      layer -1 { for s in sparks { image(s.look, iso_x(s.x, s.y) - 4, iso_y(s.x, s.y) - 14) } }
+      tiles(pillars)
+      for g in gems { depth iso_y(g.x, g.y) + B / 2 { image(gem, iso_x(g.x, g.y) - 4, iso_y(g.x, g.y) - 2) } }
+      depth iso_y(x, y) + B / 2 { image(look, iso_x(x, y) - 4, iso_y(x, y) - 5, left) }
     }
   }
   if mode == Mode.Win { centered(50, #yellow, "모두 찾았다", 1) }

@@ -1,13 +1,22 @@
-# 사람도 AI 도구도 없이 도는 확인. 진짜 Claude Code(tests/clients/claude.py)와 성능 측정(benches/)은 여기서 돌지 않는다.
+# 사람도 AI 도구도 없이 도는 확인. Actions 화면에서 직접 누를 때만 돈다.
+# 푸시하기 전에는 같은 명령을 자기 컴퓨터에서 돌린다.
 #
-# 푸시할 때는 돌지 않는다. GitHub 의 Actions 화면에서 ci 를 골라 "Run workflow" 를 누를 때만 돈다.
-# 푸시마다 돌게 하려면 on 아래에 `push: { branches: [main] }` 과 `pull_request:` 를 더한다.
+# 여기서 돌지 않는 것: 로그인과 사용량이 필요한 진짜 Claude Code(tests/clients/claude.py),
+# 컴퓨터마다 다른 성능 측정(benches/), 결함 심기(tools/plant*.py).
+#
+# 앞 단계가 실패하면 뒤 단계는 돌지 않는다. 맨 끝의 passed 는 모두 통과했을 때만 초록이다.
+# 배포하는 일을 더한다면 반드시 `needs: passed` 를 적는다.
 name: ci
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# 같은 가지에서 다시 누르면 옛 것은 그만둔다
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,21 +34,32 @@ jobs:
       - run: cargo clippy --release --all-targets --locked -- -D warnings
 
   test:
+    name: test (${{ matrix.name }})
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # 언어·검증기·플레이 / 장르 / MCP / 파일 보안
-        suite: ["--lib", "--test genres", "--test mcp", "--test security"]
+        include:
+          - { name: 언어와 검증기, suite: --lib }
+          - { name: 장르, suite: --test genres }
+          - { name: 카메라·타일·정렬·애니메이션, suite: --test render }
+          - { name: MCP, suite: --test mcp }
+          - { name: 파일 보안, suite: --test security }
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $env:RUST --profile minimal
       - run: rustup default $env:RUST
+      # 심볼릭 링크를 만들 수 있게 개발자 모드를 켠다. 그래도 만들지 못하면 시험은 건너뛰지 않고 실패한다
+      - if: matrix.suite == '--test security'
+        run: |
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1
+          "MORU_NEED_SYMLINK=1" >> $env:GITHUB_ENV
       - run: cargo test --release --locked ${{ matrix.suite }}
 
   clients:
     # 우리가 만들지 않은 클라이언트: 공식 SDK 둘과 공식 스키마
+    needs: [lint, test]
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -62,3 +82,13 @@ jobs:
           Copy-Item tests/clients/official.mjs sdk/
           npm install --prefix sdk --ignore-scripts @modelcontextprotocol/sdk@1.32.3
           node sdk/official.mjs target/release/moru.exe
+
+  passed:
+    # 저장소 설정에서 꼭 통과해야 하는 확인으로 이것 하나만 고르면 된다
+    if: always()
+    needs: [lint, test, clients]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1

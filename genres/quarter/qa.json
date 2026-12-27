@@ -1,7 +1,8 @@
 {
   "names": {
     "보석을 주움": "gems kill",
-    "걸음": "step up",
+    "앞을 보고 걷기": "look -> front_walk",
+    "등지고 걷기": "look -> back_walk",
     "이김": "mode -> Win"
   },
   "pairs": [
