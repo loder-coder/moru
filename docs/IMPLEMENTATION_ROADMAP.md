@@ -14,7 +14,7 @@
 | **2. 켜 둔 게임** ✔ | 라이브러리 분리(`lib.rs`), `session`, `moru mcp`, 장르 시험 셋 | AI가 MCP만으로 게임을 시작부터 승리까지 깬다. 되감은 상태가 처음 지나갈 때와 같다 → [결과](VERIFICATION_ARCHITECTURE.md) |
 | **2.5 안정성과 관찰** ✔ | MCP 규격 맞추기, [파일 울타리](SECURITY_MODEL.md), [디딤돌](SESSION_PERFORMANCE.md), [관찰 도구](AI_QA_OBSERVABILITY.md), CI 설정 | 공격 시험이 모두 막힘. 되감은 상태 = 처음부터 돌린 상태. 공식 SDK 둘이 붙음. 심은 결함을 AI가 찾음 → [결과](CURRENT_STATE_AUDIT.md) |
 | **3. 카메라와 애니메이션** ✔ | [`camera`](CAMERA_SYSTEM.md) [`tiles`](TILEMAP_SYSTEM.md) [`anim`](ANIMATION_SYSTEM.md) [`sorted`와 효과](RENDERING_ARCHITECTURE.md) | [장르 시험](GENRE_VALIDATION.md) 셋의 draw를 새 문법으로 고쳐 썼다. `tests/genres.rs`와 규칙은 고치지 않고 통과. 가장 무거운 장면이 한 장에 1.1ms |
-| **4. 소리, 섞기, 지형** ✔ 코드 | [준비된 효과음과 음량](SOUND_SYSTEM.md), [비치는 것과 빛](BLENDING_SYSTEM.md), [이어지고 움직이는 타일](AUTO_TILE_SYSTEM.md) | [겉모습까지 갖춘 장르 게임 셋](GENRE_VALIDATION.md#소리와-겉모습까지-단위-4)이 증명되고 깨진다. AI가 MCP로 소리와 섞기를 답한다. 한 장 2ms 안. **남음: 소리가 서로 구별되고 듣기 좋은지 사람이 확인** |
+| **4. 소리, 섞기, 지형** ✔ 코드 | [준비된 효과음과 음량](SOUND_SYSTEM.md), [비치는 것과 빛](BLENDING_SYSTEM.md), [이어지고 움직이는 타일](AUTO_TILE_SYSTEM.md) | [겉모습까지 갖춘 장르 게임 셋](GENRE_VALIDATION.md#소리와-겉모습까지-단위-4)이 증명되고 깨진다. AI가 MCP로 소리와 섞기를 답한다. 한 장 2ms 안. **남음: 사람이 듣고 조금 밋밋하다고 했다. 합성기를 넓힌다** |
 
 단위 2가 먼저인 까닭: 뒤의 모든 것(Studio 미리보기, QA, 에이전트)이 켜 둔 게임 위에 선다.
 
@@ -51,8 +51,7 @@
 
 ## 남겨 둔 일
 
-- **효과음과 음악을 사람이 듣고 정한다.** `moru sound 게임 -o 폴더`로 뽑아 듣는다.
-- CI의 "소리 장치" 작업이 GitHub의 기계에서 통과인지 생략인지 본다. 아직 돌려 보지 않았다.
+- **효과음이 조금 밋밋하다**(사람이 들음, 2026-12-28). 프리셋의 수를 고치는 것으로는 모자라고 합성기를 넓혀야 한다. 지금은 소리 하나가 파형 하나와 잡음뿐이고, 겹치는 층, 울림, 좌우가 없다. 넓힌 뒤 `moru sound 게임 -o 폴더`로 뽑아 다시 듣는다.
 - AI가 불편하다고 한 것: `until`에 `foes[0].y`를 쓰면 까닭을 알기 어려운 오류가 난다, `game_step`의 `log`에 `mixer`를 넣을 수 없다, 공격이 왜 빗나갔는지 물을 수 없다.
 - `moru build`가 라이선스 알림 파일을 함께 만든다.
 - 이미지 생성기의 실제 그림으로 `moru art`를 잰다.

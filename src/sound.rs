@@ -460,9 +460,12 @@ pub fn pitch(v: &[i16]) -> Option<i64> {
     (best > 0.7).then(|| (RATE as f64 / lag as f64).round() as i64)
 }
 
+/// 들어 볼 파일의 앞에 두는 빈 시간 (표본). 이것이 없을 때 PotPlayer 로는 0.42초 이하의 효과음이 하나도 들리지 않았다
+const LEAD: usize = (RATE * 3 / 2) as usize;
+
 /// 사람이 들어 볼 수 있는 파일
 pub fn wav(v: &[i16]) -> Vec<u8> {
-    let n = v.len() as u32 * 2;
+    let n = (LEAD + v.len()) as u32 * 2;
     let mut b = b"RIFF".to_vec();
     b.extend((36 + n).to_le_bytes());
     b.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
@@ -470,7 +473,7 @@ pub fn wav(v: &[i16]) -> Vec<u8> {
     b.extend((RATE as u32 * 2).to_le_bytes());
     b.extend(b"\x02\0\x10\0data");
     b.extend(n.to_le_bytes());
-    v.iter().for_each(|x| b.extend(x.to_le_bytes()));
+    [0; LEAD].iter().chain(v).for_each(|x| b.extend(x.to_le_bytes()));
     b
 }
 
@@ -677,7 +680,11 @@ mod tests {
         let f = facts(&sound(&preset("Coin")));
         assert!(f["ms"] == 420 && f["loud_ms"][0].as_i64().unwrap() < 3 && f["loud_ms"][1].as_i64().unwrap() > 350, "{f}");
         let w = wav(&[1, -2, 300]);
-        assert!(w.len() == 44 + 6 && &w[..4] == b"RIFF" && &w[8..16] == b"WAVEfmt " && &w[36..40] == b"data" && w[44..] == [1, 0, 0xfe, 0xff, 0x2c, 1]);
-        assert_eq!((w[4..8].to_vec(), w[24..28].to_vec()), (42u32.to_le_bytes().to_vec(), 44100u32.to_le_bytes().to_vec()));
+        // 1.5초를 비우고 시작한다. 그 뒤는 표본 그대로다
+        let (head, body) = w.split_at(44);
+        assert!(&head[..4] == b"RIFF" && &head[8..16] == b"WAVEfmt " && &head[36..40] == b"data" && body.len() == 66150 * 2 + 6);
+        assert!(body[..66150 * 2].iter().all(|x| *x == 0) && body[66150 * 2..] == [1, 0, 0xfe, 0xff, 0x2c, 1]);
+        let number = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((number(4), number(24), number(40)), (36 + body.len(), 44100, body.len()));
     }
 }
