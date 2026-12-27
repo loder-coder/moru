@@ -42,7 +42,7 @@ moru에서는 맵, 소리, 음악이 파일이 아니라 소스 안의 **선언*
 | `sprite` `animation` `tileset` | `art/*.png` | 적은 것 (어떤 그림을 본떴는가) |
 | `map` `sound` `music` | `src/level.moru#map cave` | 컴파일러가 안다 |
 | `vfx` `code` | `src/*.moru`의 system과 draw | 컴파일러가 안다 (어떤 그림, 소리, 맵을 쓰는가) |
-| `playtest` | `proof/play/*.trace`와 보고서 | 전체 코드. 다시 돌려 볼 수 있다 |
+| `playtest` | `proof/play/*.trace`와 보고서. `proof/play/auto/`는 저절로 남은 것이라 대장에 넣지 않는다 | 전체 코드. 다시 돌려 볼 수 있다 |
 
 **기계가 알 수 있는 의존은 AI에게 적게 하지 않는다.** AI가 적은 의존은 빠질 수 있지만, 코드가 어떤 그림을 쓰는지는 컴파일러가 틀리지 않는다. AI가 적는 것은 "무엇을 보고 만들었는가"뿐이고, 그것도 조율자가 실제로 넘긴 `needs`에서 저절로 채운다.
 

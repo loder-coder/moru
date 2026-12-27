@@ -28,7 +28,7 @@
 | `game_shot` | 지금 화면, 또는 마지막 몇 틱의 연속 장면 |
 | `game_goto` | 앞이나 뒤의 아무 틱으로 |
 | `game_events` `game_metrics` `game_inspect` `game_compare` | 왜, 얼마나, 어디서, 무엇이 달라졌나 ([관찰](AI_QA_OBSERVABILITY.md)) |
-| `game_save_trace` | 여기까지의 입력을 기록(`moru run --replay play/이름`)과 시나리오 문장으로. `note`는 AI의 판단으로 따로 |
+| `game_save_trace` | 여기까지의 입력을 기록(`moru run --replay play/이름`)과 시나리오 문장으로. `note`는 AI의 판단으로 따로. 남기지 않은 플레이는 `proof/play/auto/`에 저절로 남는다 |
 | `check` `explain` `guide` | 검수, 오류의 뜻, 언어와 작업 순서 |
 | `art_check` `art_import` | 그림 검사와 정리 |
 

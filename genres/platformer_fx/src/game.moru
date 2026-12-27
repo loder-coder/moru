@@ -1,0 +1,176 @@
+// 장르 시험: 보이는 것과 들리는 것이 모두 있는 플랫포머. 규칙은 genres/platformer 와 같고 구덩이에 용암이 있다:
+// 이어지는 절벽과 움직이는 용암, 비치는 먼지와 구름, 더해지는 폭발과 열기, 뛰고 내려서는 소리, 음악의 음량 조절.
+
+game "장르 시험: 플랫포머의 겉모습" { screen 160 120 scale 4 fps 60 }
+
+const T = 16
+const W = 640
+const HW = 10
+const HH = 14
+const LOW = 112          // 구덩이 바닥. 여기까지 떨어지면 처음으로
+
+enum Mode { Play, Clear }
+
+map level {              // # 절벽   = 위에서만 막는 발판   L 용암   F 깃발
+  "#......................................#"
+  "#......................................#"
+  "#.............==.......................#"
+  "#.........==.......###......==.........#"
+  "#..................###.................#"
+  "#....==......###...###..==......##....F#"
+  "############.######.#######..###########"
+  "############L######L#######LL###########"
+}
+
+state {
+  mode: Mode = Mode.Play
+  x: int[0 to W - HW] = 24
+  y: int[0 to LOW] = 82
+  vy: int[-6 to 5] = 0
+  pull: int[0 to 3] = 0          // 중력은 네 틱에 한 번
+  ground: bool = true
+  left: bool = false
+  run: bool = false
+  look: hero = hero.fall
+  falls: int[0 to 99] = 0
+  burnt: int[0 to 30] = 0        // 용암에 빠진 뒤 돌아오기까지. 폭발을 보여 준다
+}
+
+save { loud: int[0 to 5] = 3 }            // 음악의 크기. 위아래 방향키로 바꾼다
+pool puffs[6] { x: int[0 to W]  y: int[0 to 127]  look: dust }
+pool blasts[2] { x: int[0 to W]  y: int[0 to 127]  look: blast }
+
+sprite stand { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "..OOOOOO.." "..OOOOOO.." ".POOOOOOP." "..OOOOOO.." "...NNNN..." "...N..N..." "...N..N..." "...N..N..." "...K..K..." }
+sprite run0 { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "..OOOOOO.." "..OOOOOO.." "..OOOOOOP." "..OOOOOO.." "...NNNN..." "..NN..NN.." "..N....N.." ".N......N." ".K......K." }
+sprite run1 { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "..OOOOOO.." "..OOOOOO.." ".POOOOOO.." "..OOOOOO.." "...NNNN..." "....NN...." "....NN...." "....NN...." "....KK...." }
+sprite leap { "...UUUU..." "..UUUUUU.." "..UUUPPP.." "..UUPPKP.." "...PPPP..." "P.OOOOOO.P" "..OOOOOO.." "..OOOOOO.." "..OOOOOO.." "...NNNNN.." "..NN...NN." "..K.....K." ".........." ".........." }
+sprite plank { "YYYYYYYYYYYYYYYY" "YYYYYYYYYYYYYYYY" "YYYYYYYYYYYYYYYY" "YYYYYYYYYYYYYYYY" "................" "................" "................" "................" "................" "................" "................" "................" "................" "................" "................" "................" }
+sprite flag { "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WWRRRRRRRR.." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." "....WW.........." }
+
+sprite heat = "heat.png"
+sprite cliff_alone = "cliff.png" cut (0, 0, 16, 16)
+sprite cliff_tall = "cliff.png" cut (0, 16, 16, 16)
+sprite cliff_wide = "cliff.png" cut (0, 32, 16, 16)
+sprite cliff_full = "cliff.png" cut (0, 48, 16, 16)
+sprite cliff_nook = "cliff.png" cut (0, 64, 16, 16)
+
+anim hero when mode == Mode.Play { idle = stand  dash = [run0, run1] every 8  fall = leap }
+
+anim lava {
+  alone = "lava.png" cut (0, 0, 16, 16) frames 4 every 9
+  tall = "lava.png" cut (0, 16, 16, 16) frames 4 every 9
+  wide = "lava.png" cut (0, 32, 16, 16) frames 4 every 9
+  full = "lava.png" cut (0, 48, 16, 16) frames 4 every 9
+  nook = "lava.png" cut (0, 64, 16, 16) frames 4 every 9
+}
+anim dust { rise = "dust.png" cut (0, 0, 16, 16) frames 4 every 5 once }
+anim blast { boom = "burst.png" cut (0, 0, 24, 24) frames 6 every 4 once }
+
+tiles land = level size T {
+  '#' = join [cliff_alone, cliff_tall, cliff_wide, cliff_full, cliff_nook] solid
+  '=' = plank
+  'F' = flag
+}
+tiles fire = level size T { 'L' = join [lava.alone, lava.tall, lava.wide, lava.full, lava.nook] with '#' }
+data hot[4]: int[0 to W] = [200, 312, 440, 456]      // 용암 칸들의 가운데
+
+camera view { follow: (x + HW / 2, 60)  bounds: (0, 0, W, 120) }
+
+sound jump { preset: Jump }
+sound thud { freq: 150, slide: -70, ms: 90, volume: 45, noise: 40, wave: Triangle }
+sound boom { preset: Explosion }
+sound arrive { preset: Powerup }
+sound louder { preset: Confirm }
+sound softer { preset: Cancel }
+music theme { tempo: 132, volume: 45
+  square: "C4 E4 G4 E4 A3 C4 E4 C4 | F3 A3 C4 A3 G3 B3 D4 B3"
+  triangle: "C2 - C2 - A1 - A1 - | F1 - F1 - G1 - G1 -"
+  drum: "k . s . k . s . | k . s . k k s ."
+}
+mixer { music: loud * 20, sfx: 85 }
+
+fn plank_at(px: int[0 to W - 1], py: int[0 to 127]) -> bool = level[px / T, py / T] == '='
+fn free(px: int[0 to W - HW], py: int[0 to LOW]) -> bool = not solid(land, px, py, HW, HH)
+// 발이 (py + HH) 줄로 내려설 때 발판의 윗면에 닿는가
+fn lands(px: int[0 to W - HW], py: int[0 to LOW - 1]) -> bool =
+  (py + HH) % T == 0 and (plank_at(px, py + HH) or plank_at(px + HW - 1, py + HH))
+
+system walk when mode == Mode.Play and burnt == 0 writes x, left, run {
+  run = false
+  if held(Key.Left) and x > 0 { left = true  run = true  if free(x - 1, y) { x -= 1 } }
+  if held(Key.Right) and x < W - HW { left = false  run = true  if free(x + 1, y) { x += 1 } }
+}
+
+system leap_up when mode == Mode.Play and burnt == 0 and ground and pressed(Key.A) writes vy, ground, pull, puffs {
+  vy = -6
+  pull = 0
+  ground = false
+  play jump
+  spawn puffs { x: max(x - 3, 0), y: min(y + 2, 127), look: dust.rise } else { }
+}
+
+system fall when mode == Mode.Play and burnt == 0 writes y, vy, pull, ground, falls, burnt, puffs, blasts {
+  pull = (pull + 1) % 4
+  if pull == 0 and vy < 5 { vy += 1 }
+  for i in 1 to 6 {
+    if vy < 0 and i <= 0 - vy { if y > 0 and free(x, max(y - 1, 0)) { y -= 1 } else { vy = 0 } }
+    if vy > 0 and i <= vy {
+      if y < LOW and free(x, min(y + 1, LOW)) and not lands(x, min(y, LOW - 1)) { y += 1  ground = false } else {
+        if not ground and y < LOW { play thud  spawn puffs { x: max(x - 3, 0), y: min(y + 2, 127), look: dust.rise } else { } }
+        vy = 1
+        ground = true
+      }
+    }
+  }
+  if y == LOW {
+    play boom
+    spawn blasts { x: x + HW / 2, y: LOW, look: blast.boom } else { }
+    falls = min(falls + 1, 99)
+    burnt = 30
+  }
+}
+
+system come_back when burnt > 0 writes burnt, x, y, vy, ground, look {
+  burnt -= 1
+  if burnt == 0 {
+    x = 24
+    y = 82
+    vy = 0
+    ground = true
+    blink look for 40
+  }
+}
+
+system pose when mode == Mode.Play writes look { look = if not ground then hero.fall else if run then hero.dash else hero.idle }
+
+system finish when mode == Mode.Play writes mode { if level[(x + HW / 2) / T, (y + HH / 2) / T] == 'F' { mode = Mode.Clear  play arrive } }
+
+system volume writes loud {
+  // 끝에 닿아도 소리는 난다: 눌린 줄 알 수 있게
+  if pressed(Key.Up) { loud = min(loud + 1, 5)  play louder }
+  if pressed(Key.Down) { loud = max(loud - 1, 0)  play softer }
+}
+system fade writes puffs, blasts {
+  for p in puffs { if p.look.ended { kill p } }
+  for b in blasts { if b.look.ended { kill b } }
+}
+system hum { play theme }
+
+tick { come_back walk leap_up fall pose finish volume fade hum }
+
+draw {
+  background(#sky)
+  in view by 1/4 { blend Alpha 35 { for i in 0 to 5 { circle(i * 70 + 20, 24 + i % 2 * 14, 14, #white)  circle(i * 70 + 36, 28 + i % 2 * 14, 10, #white) } } }
+  in view by 1/2 { for i in 0 to 9 { circle(i * 64, 100, 26, #teal) } }        // 뒷산은 절반만 움직인다
+  in view {
+    tiles(fire)
+    tiles(land)
+    // 용암의 열기는 절벽까지 물들인다
+    blend Additive 60 { for i in 0 to 3 { image(heat, hot[i] - 24, 92) } }
+    blend Alpha 80 { for p in puffs { image(p.look, p.x, p.y) } }
+    if burnt == 0 { image(look, x, y, left) }
+    blend Additive { for b in blasts { image(b.look, b.x - 12, b.y - 14) } }
+  }
+  for i in 1 to 5 { rect(126 + i * 5, 14 - i, 3, i + 1, if i <= loud then #white else #slate) }
+  if mode == Mode.Clear { centered(40, #white, "도착", 2) }
+}

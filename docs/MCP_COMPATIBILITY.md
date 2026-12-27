@@ -38,11 +38,15 @@
 - 도트가 보이게 정수 배로 키우되 긴 쪽이 1,568점을 넘지 않는다. 넘으면 AI 쪽에서 줄여 도트가 뭉개진다.
 - 시험은 base64를 풀고 PNG를 읽어, 크기와 점의 색이 화면과 같은지 본다.
 
+## 끝날 때
+
+입력이 닫히면 하던 일을 마치고 스스로 끝난다. Windows의 Claude Code 2.1.358은 입력을 닫고 0.45초쯤 뒤에 강제로 끄고, 그쪽이 강제로 꺼지면 서버도 함께 꺼진다. 그래서 남기지 않은 플레이는 끝날 때가 아니라 노는 동안 `proof/play/auto/`에 적는다([0024](ADR/0024-plays-are-kept-while-playing.md)).
+
 ## 무엇으로 확인했나
 
 | 클라이언트 | 하는 일 | 어디서 |
 |---|---|---|
-| `tests/mcp.rs` (10개) | 진짜 프로세스와 파이프로 켜기부터 기록까지, 깨진 메시지, 판 고르기, 스키마, 그림, 취소, 플레이 보존, 관찰, 판단의 분리 | CI |
+| `tests/mcp.rs` (13개) | 진짜 프로세스와 파이프로 켜기부터 기록까지, 깨진 메시지, 판 고르기, 스키마, 그림, 취소, 플레이 보존(강제로 꺼도), 관찰(소리·섞인 점·도는 타일까지), 판단의 분리 | CI |
 | 공식 Python SDK 2.4.1 | 새 판과 옛 판으로 전체 과정 | CI |
 | 공식 TypeScript SDK 1.32.3 | 옛 판으로 전체 과정 | CI |
 | 공식 JSON 스키마 (판 다섯) | 주고받은 메시지를 모두 대조 | CI |
@@ -55,7 +59,7 @@ node official.mjs target/release/moru.exe            # SDK를 설치한 폴더�
 python tests/clients/claude.py target/release/moru.exe
 ```
 
-결과는 [현재 상태 평가](CURRENT_STATE_AUDIT.md)에 날짜와 함께 있다. CI는 main 푸시와 Pull Request마다 돌고, GitHub에서 도는 것은 아직 확인하지 않았다.
+결과는 [현재 상태 평가](CURRENT_STATE_AUDIT.md)에 날짜와 함께 있다. CI는 main 푸시와 Pull Request마다 돈다. 2026-12-27에 GitHub에서 처음으로 끝까지 돌아 모든 작업이 통과했다(실행 52115759605, 커밋 717df94).
 
 ## 하지 않은 것
 

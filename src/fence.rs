@@ -152,6 +152,31 @@ impl Fence {
         let dir = if p.is_empty() { self.root.clone() } else { self.folder(&p.join("/"))? };
         replace(&dir.join(file), bytes).map_err(|e| said(path, e))
     }
+
+    /// 프로젝트 안의 파일 하나를 지운다. 링크이면 가리키는 것이 아니라 링크가 지워진다
+    pub fn remove(&self, path: &str) -> Result<(), String> {
+        let mut p = parts(path)?;
+        let file = p.pop().unwrap();
+        let dir = self.real(&p.iter().fold(self.root.clone(), |d, p| d.join(p)), path)?;
+        fs::remove_file(dir.join(file)).map_err(|e| said(path, e))
+    }
+
+    /// 아직 없는 이름에만 쓴다. 이미 있으면 거짓.
+    /// 빈 파일로 이름부터 차지하고 내용을 바꿔 끼운다: 도중에 꺼져도 반만 적힌 내용은 남지 않는다
+    pub fn create(&self, path: &str, bytes: &[u8]) -> Result<bool, String> {
+        let mut p = parts(path)?;
+        let file = p.pop().unwrap();
+        let to = if p.is_empty() { self.root.clone() } else { self.folder(&p.join("/"))? }.join(file);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&to) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(said(path, e)),
+            Ok(_) => {}
+        }
+        replace(&to, bytes).map(|_| true).map_err(|e| {
+            let _ = fs::remove_file(&to);
+            said(path, e)
+        })
+    }
 }
 
 /// 크기를 재며 읽는다
@@ -189,6 +214,29 @@ pub fn replace(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이미 있는 이름에는 쓰지 않고, 여럿이 함께 차지하려 해도 하나만 된다.
+    #[test]
+    fn a_new_file_never_replaces_another() {
+        let d = std::env::temp_dir().join(format!("moru-create-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = Fence::new(&d).unwrap();
+        for n in 0..40 {
+            let to = format!("a/b/{n}.txt");
+            let who: Vec<bool> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4).map(|i| (i, &f, &to)).map(|(i, f, to)| s.spawn(move || f.create(to, format!("{i}").as_bytes()).unwrap())).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(who.iter().filter(|w| **w).count(), 1, "{who:?}");
+            assert_eq!(f.text(&to, 9).unwrap(), who.iter().position(|w| *w).unwrap().to_string());
+        }
+        // 폴더가 있는 자리는 Windows 에서는 오류, 다른 곳에서는 이미 있음이다
+        assert!(f.create("../x", b"").is_err() && f.create("a/b", b"") != Ok(true));
+        f.remove("a/b/7.txt").unwrap();
+        assert!(f.list("a/b", ".txt").unwrap().len() == 39 && f.remove("a/b/7.txt").is_err() && f.remove("../x").is_err() && f.remove("a/b").is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     /// 파일 시스템에 묻기 전에 걸러야 하는 꼴들
     #[test]

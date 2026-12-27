@@ -109,47 +109,65 @@ pub struct LayerL {
     pub cell: [i64; 4],
     /// 가장 큰 그림까지 담는 네모
     pub reach: [i64; 4],
-    /// 칸마다 kinds 의 번호 + 1, 빈 칸은 0. 바뀌는 배열이면 비었다
-    pub cells: Vec<u16>,
+    /// 칸마다 (kinds 의 번호 + 1, 그 pics 의 번호). 빈 칸은 0. 바뀌는 배열이면 비었다
+    pub cells: Vec<[u16; 2]>,
     /// 바뀌는 배열: 메모리의 자리와, (가장 작은 값, 거기서부터 값마다 kinds 의 번호 + 1)
     pub live: Option<(u32, i64, Vec<u16>)>,
-    pub kinds: Vec<Vec<Pic>>,
+    pub kinds: Vec<TileD>,
+}
+
+/// 타일에서 도는 클립: 지금 장이 있는 메모리의 자리와, 장마다 그림 * 2 + 뒤집기
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FlowL {
+    pub name: String,
+    pub at: u32,
+    pub pics: Vec<i64>,
 }
 
 impl LayerL {
     /// 칸의 네모 안에서 그림의 자리: 아래 가운데에 맞춘다
     pub fn place(&self, w: i64, h: i64) -> [i64; 2] {
-        let [l, _, r, b] = self.cell;
-        [l + (r - l - w).div_euclid(2), b - h]
+        stand(self.cell, w, h)
+    }
+    /// 칸 하나의 그림
+    pub fn pic(&self, x: i64, y: i64, mem: &[i64]) -> Option<Pic> {
+        let i = y * self.w + x;
+        let [kind, nth] = match &self.live {
+            None => self.cells[i as usize],
+            Some((from, lo, ids)) => {
+                let id = |i: i64| mem[*from as usize + i as usize];
+                let kind = usize::try_from(id(i) - lo).ok().and_then(|n| ids.get(n)).copied().filter(|k| *k > 0)?;
+                [kind, self.kinds[kind as usize - 1].choose((x, y), (self.w, self.h), id) as u16]
+            }
+        };
+        (kind > 0).then(|| self.kinds[kind as usize - 1].pics[nth as usize])
     }
 
     fn new(p: &Program, d: &LayerD, arr: &[u32]) -> LayerL {
-        let corner = |a: usize, x: i64, y: i64| x * d.right[a] + y * d.down[a];
-        let ends = |a: usize| {
-            let v = [0, corner(a, 1, 0), corner(a, 0, 1), corner(a, 1, 1)];
-            (*v.iter().min().unwrap(), *v.iter().max().unwrap())
+        let [l, t, r, b] = extent(d.right, d.down);
+        let mut o = LayerL { name: d.name.clone(), w: d.w, h: d.h, right: d.right, down: d.down, cell: [l, t, r, b], reach: [l, t, r, b], cells: vec![], live: None, kinds: d.kinds.clone() };
+        // 한 클립의 그림은 모두 크기가 같다
+        let sprite = |x: &Pic| match x {
+            Pic::Sprite(s) => Some(&p.sprites[*s]),
+            Pic::Flow(f) => Some(&p.sprites[p.flows[*f].pics[0] as usize / 2]),
+            Pic::Color(_) => None,
         };
-        let ((l, r), (t, b)) = (ends(0), ends(1));
-        let mut o = LayerL {
-            name: d.name.clone(),
-            w: d.w,
-            h: d.h,
-            right: d.right,
-            down: d.down,
-            cell: [l, t, r, b],
-            reach: [l, t, r, b],
-            cells: vec![],
-            live: None,
-            kinds: d.kinds.iter().map(|k| k.pics.clone()).collect(),
-        };
-        for s in o.kinds.iter().flatten().filter_map(|x| if let Pic::Sprite(s) = x { Some(&p.sprites[*s]) } else { None }) {
+        for s in d.kinds.iter().flat_map(|k| &k.pics).filter_map(sprite) {
             let [x, y] = o.place(s.w, s.h);
             o.reach = [o.reach[0].min(x), o.reach[1].min(y), o.reach[2].max(x + s.w), b];
         }
         let shown = |v: i64| d.kinds.iter().position(|k| k.id == v && !k.pics.is_empty()).map_or(0, |i| i as u16 + 1);
+        // 바뀌지 않는 칸은 무엇을 그릴지 지금 모두 정해 둔다
+        let fixed = |v: &[i64]| {
+            let one = |(i, id): (usize, &i64)| match shown(*id) {
+                0 => [0, 0],
+                k => [k, d.kinds[k as usize - 1].choose((i as i64 % d.w, i as i64 / d.w), (d.w, d.h), |i| v[i as usize]) as u16],
+            };
+            v.iter().enumerate().map(one).collect()
+        };
         match d.grid {
-            Grid::Map(m) => o.cells = p.maps[m].cells.iter().map(|v| shown(*v)).collect(),
-            Grid::Array(a) if p.arrays[a].konst => o.cells = p.arrays[a].init.iter().map(|v| shown(*v)).collect(),
+            Grid::Map(m) => o.cells = fixed(&p.maps[m].cells),
+            Grid::Array(a) if p.arrays[a].konst => o.cells = fixed(&p.arrays[a].init),
             Grid::Array(a) => {
                 let ids = || d.kinds.iter().map(|k| k.id);
                 let (lo, hi) = (ids().min().unwrap_or(0), ids().max().unwrap_or(0));
@@ -216,8 +234,11 @@ pub struct Code {
     pub sprites: Vec<SpriteD>,
     pub sounds: Vec<SoundD>,
     pub musics: Vec<MusicD>,
+    /// 음량의 자리: 전체, 음악, 효과음
+    pub mixer: Option<u32>,
     pub saves: Vec<SaveL>,
     pub layers: Vec<LayerL>,
+    pub flows: Vec<FlowL>,
     pub start: usize,
     pub settle: usize,
     pub systems: Vec<usize>,
@@ -277,6 +298,7 @@ pub fn compile(p: &Program, checked: bool) -> Code {
         sprites: p.sprites.clone(),
         sounds: p.sounds.clone(),
         musics: p.musics.clone(),
+        mixer: p.mixer.map(|i| STATE + i as u32),
         saves: (p.states.iter().enumerate())
             .filter(|s| s.1.saved)
             .map(|(i, s)| {
@@ -298,6 +320,7 @@ pub fn compile(p: &Program, checked: bool) -> Code {
             c.init.extend(&a.init);
         }
     }
+    c.flows = p.flows.iter().map(|f| FlowL { name: f.name.clone(), at: STATE + f.state as u32 + 1, pics: f.pics.clone() }).collect();
     c.layers = p.layers.iter().map(|d| LayerL::new(p, d, &arr)).collect();
     for q in &p.pools {
         let stride = q.fields.len() as u32 + 1;

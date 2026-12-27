@@ -3,9 +3,9 @@
 //! 게임의 상태는 읽지도 바꾸지도 않는다. 받는 것은 그리기 명령의 값뿐이고, 내는 것은 화면의 점 좌표로 된
 //! 명령(Paint)이다. 정렬에 쓰는 깊이는 언제나 **카메라를 빼기 전의** 값이라 카메라가 어디 있든 순서가 같다.
 
-use crate::code::LayerL;
+use crate::code::{FlowL, LayerL};
 use crate::ir::{Draw, Pic, Scope, SpriteD};
-use crate::render::{font, Canvas, Style};
+use crate::render::{dim, font, Canvas, Style};
 use crate::vm::{Seen, What};
 
 /// 화면에 칠할 것 하나. 좌표는 화면의 점
@@ -105,7 +105,7 @@ impl Scene {
         self.pens.clear();
         self.queue.clear();
         self.keys.clear();
-        self.pens.push(Pen { from: [0, 0], style: Style { clip: [0, 0, cv.w, cv.h], ink: None }, layer: 0, depth: None, sorting: false });
+        self.pens.push(Pen { from: [0, 0], style: Style::plain([0, 0, cv.w, cv.h]), layer: 0, depth: None, sorting: false });
     }
 
     /// 묶음을 연다. 묶음은 언제나 바르게 겹친다 (문법이 그렇고, draw 에는 부르거나 빠져나가는 문장이 없다)
@@ -122,6 +122,11 @@ impl Scene {
             Scope::Depth => p.depth = Some(v[0]),
             Scope::Layer => p.layer = v[0],
             Scope::Flash if v[1] != 0 => p.style.ink = Some(v[0] as u32 & 0xffffff),
+            Scope::Blend(b) => {
+                p.style.blend = b;
+                // 퍼센트를 255 로 고친 뒤 바깥의 세기와 곱한다
+                p.style.alpha = dim(p.style.alpha, ((v[0].clamp(0, 100) * 255 + 50) / 100) as u8);
+            }
             Scope::Flash | Scope::Made => {}
         }
         self.pens.push(p);
@@ -157,7 +162,7 @@ impl Scene {
 
     /// 타일 층에서 보이는 칸들만. `mem` 은 게임이 바꾸는 배열을 읽는 데 쓴다
     #[allow(clippy::too_many_arguments)]
-    pub fn tiles(&mut self, cv: &mut Canvas, sprites: &[SpriteD], l: &LayerL, no: u16, mem: &[i64], at: [i64; 2], whence: Option<Whence>, mut watch: Option<&mut Vec<Seen>>) {
+    pub fn tiles(&mut self, cv: &mut Canvas, sprites: &[SpriteD], (l, flows): (&LayerL, &[FlowL]), no: u16, mem: &[i64], at: [i64; 2], whence: Option<Whence>, mut watch: Option<&mut Vec<Seen>>) {
         let pen = *self.pens.last().unwrap();
         let clip = pen.style.clip;
         // 칸의 꼭짓점이 이 사이(끝은 빼고)에 있어야 보인다. 멀리 있어도 넘치지 않게 자른다
@@ -170,20 +175,17 @@ impl Scene {
             let of = |a: usize| between(l.right[a], y * l.down[a], edge[a].0, edge[a].1);
             let (p, q) = (of(0), of(1));
             for x in p.0.max(q.0).max(0)..=p.1.min(q.1).min(l.w - 1) {
-                let i = (y * l.w + x) as usize;
-                let kind = match &l.live {
-                    None => l.cells[i],
-                    Some((from, lo, ids)) => usize::try_from(mem[*from as usize + i] - lo).ok().and_then(|n| ids.get(n)).copied().unwrap_or(0),
-                };
-                if kind == 0 {
-                    continue;
-                }
-                let v = &l.kinds[kind as usize - 1];
+                let Some(pic) = l.pic(x, y, mem) else { continue };
                 let corner = [0, 1].map(|a| at[a].saturating_add(x * l.right[a] + y * l.down[a]));
-                let (d, a) = match v[(x + y) as usize % v.len()] {
-                    Pic::Sprite(s) => {
-                        let [dx, dy] = l.place(sprites[s].w, sprites[s].h);
-                        (Draw::Image(s), [corner[0].saturating_add(dx), corner[1].saturating_add(dy), 0, 0, 0])
+                let image = |s: usize, flip: i64| {
+                    let [dx, dy] = l.place(sprites[s].w, sprites[s].h);
+                    (Draw::Image(s), [corner[0].saturating_add(dx), corner[1].saturating_add(dy), flip, 0, 0])
+                };
+                let (d, a) = match pic {
+                    Pic::Sprite(s) => image(s, 0),
+                    Pic::Flow(f) => {
+                        let n = flows[f].pics[mem[flows[f].at as usize] as usize];
+                        image((n >> 1) as usize, n & 1)
                     }
                     Pic::Color(c) => (Draw::Rect, [corner[0], corner[1], l.right[0], l.down[1], c as i64]),
                 };

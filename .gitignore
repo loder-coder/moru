@@ -1,3 +1,4 @@
 target/
 **/proof/verdict.json
 **/proof/REPORT.md
+**/proof/play/auto/

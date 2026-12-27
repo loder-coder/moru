@@ -1,0 +1,31 @@
+{
+  "names": {
+    "뛴 수": "vy -> -6",
+    "떨어짐": "falls up",
+    "땅에 닿음": "ground -> true",
+    "깸": "mode -> Clear",
+    "내려섬": "sound thud"
+  },
+  "pairs": [
+    {
+      "after": "falls up",
+      "expect": "ground -> true",
+      "within": 60
+    },
+    {
+      "after": "falls up",
+      "expect": "sound boom",
+      "within": 0
+    },
+    {
+      "after": "falls up",
+      "expect": "blasts spawn",
+      "within": 0
+    },
+    {
+      "after": "vy -> -6",
+      "expect": "sound jump",
+      "within": 0
+    }
+  ]
+}

@@ -110,16 +110,15 @@ pub fn check(f: &Fence) -> Result<Vec<(String, String, Vec<String>)>, String> {
                 colors.sort_unstable();
                 colors.dedup();
                 let half = i.px.iter().filter(|p| p[3] != 0 && p[3] != 255).count();
-                if half > 0 {
-                    bad.push(format!("반투명한 점 {half}개: 게임에서는 투명이나 불투명으로 바뀐다"));
-                }
                 if colors.len() > 64 {
                     bad.push("색이 너무 많음: 도트 그림이 아니면 `moru art 그림.png` 로 고친다".into());
                 }
                 if colors.is_empty() {
                     bad.push("전부 투명함".into());
                 }
-                format!("{}x{} 색 {}", i.w, i.h, colors.len())
+                // 비치는 점은 그대로 비치게 그려진다. 빛이나 그림자가 아니라면 흐려진 가장자리일 수 있다
+                let soft = if half > 0 { format!(", 비치는 점 {half}") } else { String::new() };
+                format!("{}x{} 색 {}{soft}", i.w, i.h, colors.len())
             }
         };
         match all.get(n) {

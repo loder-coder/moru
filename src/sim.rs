@@ -99,6 +99,11 @@ impl Trace {
     }
 }
 
+/// 음량 셋을 이름 붙여서
+pub fn volumes(v: &[i64]) -> Value {
+    json!({ "master": v[0], "music": v[1], "sfx": v[2] })
+}
+
 /// 상태를 이름 붙은 JSON으로. AI가 화면 대신 읽는다.
 pub fn dump(p: &Program, c: &Code, mem: &[i64]) -> Value {
     let mut o = Map::new();
@@ -112,6 +117,9 @@ pub fn dump(p: &Program, c: &Code, mem: &[i64]) -> Value {
     // 화면의 점과 세계의 자리를 잇는 데 필요하다: 세계 = 화면 + 이 값
     for d in &p.cameras {
         o.insert(d.name.clone(), json!({ "x": mem[STATE as usize + d.at], "y": mem[STATE as usize + d.at + 1] }));
+    }
+    if let Some(i) = p.mixer {
+        o.insert("mixer".into(), volumes(&mem[STATE as usize + i..]));
     }
     for a in p.arrays.iter().filter(|a| !a.konst) {
         let v = &mem[at..at + a.init.len()];

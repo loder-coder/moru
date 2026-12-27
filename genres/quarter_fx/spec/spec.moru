@@ -1,0 +1,21 @@
+intent SOLID "기둥과 못 속에 들어가지 않는다"
+rule never_in_pillar for SOLID: always free(x, y)
+
+intent WIN "보석 셋을 모두 찾고 도깨비불 둘을 마법으로 쫓으면 이긴다"
+rule win_means_all for WIN: always mode == Mode.Win implies count(gems) == 0 and count(wisps) == 0
+goal can_win for WIN: reach mode == Mode.Win within 7200 toward 0 - (count(gems) + count(wisps)) * 1000 - sum(g in gems: abs(g.x - x) + abs(g.y - y)) - sum(w in wisps: abs(w.x - x) + abs(w.y - y))
+
+intent MAGIC "도깨비불은 마법을 쓰는 동안에만 사라진다"
+rule only_magic for MAGIC: step count(wisps) < old(count(wisps)) implies cast > 0
+
+intent MOVE "화면의 위는 월드의 비스듬한 방향이고, 기둥을 만나면 미끄러진다"
+scenario screen_up_is_diagonal for MOVE {
+  hold Key.Up for 3
+  expect x == 33 and y == 33 and back
+  hold Key.Right for 10
+  expect x == 43 and y == 23 and not left
+}
+scenario slides_along for MOVE {
+  hold Key.Up for 20
+  expect x == 16 and y == 32
+}

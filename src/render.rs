@@ -1,6 +1,6 @@
 //! 화면: 소프트웨어 프레임버퍼, 도트 글꼴, PNG 저장. 그리기는 게임 상태에 영향을 주지 않는다.
 
-use crate::ir::{Draw, SpriteD};
+use crate::ir::{Blend, Draw, SpriteD};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -28,6 +28,27 @@ pub fn font() -> &'static Font {
     })
 }
 
+/// 그림에서 보이는 만큼: 그림 안의 줄과 칸, 화면에서 시작하는 자리
+struct Part {
+    rows: std::ops::Range<usize>,
+    cols: std::ops::Range<usize>,
+    at: usize,
+    wide: usize,
+}
+
+/// 보이는 점마다 f(이미 있는 색, 그림의 점) 을 적는다. 어떻게 섞을지는 그림마다 한 번만 고르고, 방식마다 짧은 반복이 따로 만들어진다
+#[inline(never)]
+fn each(px: &mut [u32], s: &SpriteD, part: Part, flip: bool, f: impl Fn(u32, u32) -> u32 + Copy) {
+    let w = s.w as usize;
+    let lines = s.px.chunks_exact(w).skip(part.rows.start).take(part.rows.len()).zip(px[part.at..].chunks_mut(part.wide));
+    let n = part.cols.len();
+    if flip {
+        lines.for_each(|(src, out)| out[..n].iter_mut().zip(src[part.cols.clone()].iter().rev()).for_each(|(d, p)| *d = f(*d, *p)));
+    } else {
+        lines.for_each(|(src, out)| out[..n].iter_mut().zip(&src[part.cols.clone()]).for_each(|(d, p)| *d = f(*d, *p)));
+    }
+}
+
 impl Font {
     fn glyph(&self, c: char) -> (u8, &'static [u8]) {
         let get = |c: char| self.glyphs.get(&(c as u32 as u16)).copied();
@@ -45,6 +66,58 @@ pub struct Style {
     pub clip: [i64; 4],
     /// 있으면 모든 점을 이 색으로
     pub ink: Option<u32>,
+    /// 이미 칠한 것과 섞는 방식과 세기. Alpha 에 255 면 그냥 덮는다
+    pub blend: Blend,
+    pub alpha: u8,
+}
+impl Style {
+    pub fn plain(clip: [i64; 4]) -> Style {
+        Style { clip, ink: None, blend: Blend::Alpha, alpha: 255 }
+    }
+}
+
+/// v / 255 를 반올림한 값. 16비트 자리 둘을 한꺼번에 하고, 자리마다 255 * 255 까지 넘치지 않는다
+#[inline(always)]
+fn div255(v: u32) -> u32 {
+    let v = v + 0x0080_0080;
+    ((v + (v >> 8 & 0x00ff_00ff)) >> 8) & 0x00ff_00ff
+}
+/// 색 셋을 빨강과 파랑, 초록으로 나누어 셈한다. 위의 여덟 비트는 보지 않는다
+#[inline(always)]
+fn over(d: u32, s: u32, a: u32) -> u32 {
+    let b = 255 - a;
+    let rb = div255((s & 0xff_00ff) * a + (d & 0xff_00ff) * b);
+    rb | div255((s >> 8 & 0xff) * a + (d >> 8 & 0xff) * b) << 8
+}
+#[inline(always)]
+fn add(d: u32, s: u32, a: u32) -> u32 {
+    // 255 를 넘은 자리는 255 로
+    let full = |v: u32| (v | ((v >> 8 & 0x0001_0001) * 255)) & 0x00ff_00ff;
+    let rb = full((d & 0xff_00ff) + div255((s & 0xff_00ff) * a));
+    rb | full((d >> 8 & 0xff) + div255((s >> 8 & 0xff) * a)) << 8
+}
+/// 세기 a, b (0~255) 를 곱한 것
+pub fn dim(a: u8, b: u8) -> u8 {
+    div255(a as u32 * b as u32) as u8
+}
+
+/// 그리기 하나가 화면에 남긴 것
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mark {
+    /// 화면 안에 칠한 점
+    pub wrote: u32,
+    /// 그 가운데 아직 덮이지 않은 점. 비치는 것 아래에 있는 점은 덮인 것이 아니다
+    pub visible: u32,
+    /// 그 점들의 네모: 왼쪽, 위, 오른쪽, 아래 (끝도 들어간다)
+    pub area: Option<[i64; 4]>,
+}
+
+/// 어느 점을 누가 칠했는지 보는 눈. 위의 것부터 거꾸로 보이면 무엇이 가려졌는지 안다
+struct Trace {
+    me: u32,
+    /// 점마다 마지막으로 칠한 그리기와 그 세기
+    last: Vec<(u32, u8)>,
+    mark: Mark,
 }
 
 pub struct Canvas {
@@ -52,29 +125,49 @@ pub struct Canvas {
     pub h: i64,
     pub px: Vec<u32>,
     style: Style,
-    /// 있으면 색 대신 몇 번째 그리기인지를 칠하고(1부터), 그리기마다 처음에 칠한 점의 수를 센다
-    pub owners: Option<Vec<u32>>,
+    /// 있으면 색 대신 번호를 칠한다: 비치지 않게 처음 덮은 그리기
+    trace: Option<Trace>,
 }
 
 impl Canvas {
     pub fn new(w: i64, h: i64) -> Canvas {
-        Canvas { w, h, px: vec![0; (w * h) as usize], style: Style { clip: [0, 0, w, h], ink: None }, owners: None }
+        Canvas { w, h, px: vec![0; (w * h) as usize], style: Style::plain([0, 0, w, h]), trace: None }
     }
     /// 어느 점을 누가 칠했는지 보는 화면
     pub fn traced(w: i64, h: i64) -> Canvas {
-        Canvas { owners: Some(vec![]), ..Canvas::new(w, h) }
+        Canvas { trace: Some(Trace { me: 0, last: vec![(0, 0); (w * h) as usize], mark: Mark::default() }), ..Canvas::new(w, h) }
+    }
+    /// traced 에서 칠한다. id 는 1부터이고 저마다 다르다
+    pub fn mark(&mut self, id: u32, d: Draw, a: &[i64; 5], text: &str, style: &Style, sprites: &[SpriteD]) -> Mark {
+        let t = self.trace.as_mut().expect("traced");
+        (t.me, t.mark) = (id, Mark::default());
+        self.paint(d, a, text, style, sprites);
+        self.trace.as_ref().unwrap().mark
+    }
+    /// 그 점을 마지막으로 칠한 그리기와 그 세기 (0~255)
+    pub fn touched(&self, i: usize) -> (u32, u8) {
+        self.trace.as_ref().map_or((0, 0), |t| t.last[i])
     }
 
-    fn fill(&mut self, from: i64, to: i64, c: u32) {
-        let row = &mut self.px[from as usize..to as usize];
-        match &mut self.owners {
-            None => row.fill(c),
-            Some(v) => {
-                let me = v.len() as u32;
-                // 한 그리기가 같은 점을 두 번 칠해도 한 번으로 센다
-                *v.last_mut().unwrap() += row.iter().filter(|p| **p != me).count() as u32;
-                row.fill(me);
+    /// 점 하나를 a 의 세기로 칠했다고 적는다
+    fn note(&mut self, i: usize, a: u32) {
+        let t = self.trace.as_mut().unwrap();
+        // 보이지 않는 점은 칠한 것이 아니고, 같은 점을 두 번 칠해도 한 번이다
+        if a == 0 {
+            return;
+        }
+        if t.last[i].0 != t.me {
+            t.last[i] = (t.me, a as u8);
+            t.mark.wrote += 1;
+            if self.px[i] == 0 {
+                t.mark.visible += 1;
+                let (x, y) = (i as i64 % self.w, i as i64 / self.w);
+                let v = t.mark.area.get_or_insert([x, y, x, y]);
+                *v = [v[0].min(x), v[1].min(y), v[2].max(x), v[3].max(y)];
             }
+        }
+        if a == 255 && self.style.blend == Blend::Alpha && self.px[i] == 0 {
+            self.px[i] = t.me;
         }
     }
 
@@ -82,49 +175,55 @@ impl Canvas {
         let [l, t, r, b] = self.style.clip;
         let (x0, x1) = (x.max(l), x.saturating_add(w).min(r));
         let (y0, y1) = (y.max(t), y.saturating_add(h).min(b));
-        if x0 < x1 {
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let a = self.style.alpha as u32;
+        if self.trace.is_some() {
             for y in y0..y1 {
-                self.fill(y * self.w + x0, y * self.w + x1, c);
+                (y * self.w + x0..y * self.w + x1).for_each(|i| self.note(i as usize, a));
             }
+            return;
+        }
+        let n = (x1 - x0) as usize;
+        let rows = self.px[(y0 * self.w + x0) as usize..].chunks_mut(self.w as usize).take((y1 - y0) as usize).map(|r| &mut r[..n]);
+        match self.style.blend {
+            Blend::Alpha if a == 255 => rows.for_each(|r| r.fill(c)),
+            Blend::Alpha => rows.flatten().for_each(|d| *d = over(*d, c, a)),
+            Blend::Additive => rows.flatten().for_each(|d| *d = add(*d, c, a)),
         }
     }
 
-    fn dot(&mut self, x: i64, y: i64, c: u32) {
-        let [l, t, r, b] = self.style.clip;
-        if x >= l && y >= t && x < r && y < b {
-            self.fill(y * self.w + x, y * self.w + x + 1, c);
-        }
-    }
-
-    /// 스프라이트. 보이는 줄과 칸만 한 줄씩 옮긴다
+    /// 스프라이트. 보이는 줄과 칸만 옮긴다
     fn blit(&mut self, s: &SpriteD, x: i64, y: i64, flip: bool) {
         let [l, t, r, b] = self.style.clip;
         let (x0, x1) = (x.max(l), (x + s.w).min(r));
-        if x0 >= x1 {
+        let (y0, y1) = (y.max(t), (y + s.h).min(b));
+        if x0 >= x1 || y0 >= y1 {
             return;
         }
-        for row in y.max(t)..(y + s.h).min(b) {
-            let from = ((row - y) * s.w) as usize;
-            let (a, z) = if flip { (x + s.w - x1, x + s.w - x0) } else { (x0 - x, x1 - x) };
-            let src = &s.px[from + a as usize..from + z as usize];
-            let to = (row * self.w + x0) as usize;
-            if self.owners.is_some() {
-                for (i, p) in src.iter().enumerate().filter(|p| *p.1 != u32::MAX) {
-                    let i = to + if flip { src.len() - 1 - i } else { i };
-                    self.fill(i as i64, i as i64 + 1, *p);
+        let (a, z) = if flip { (x + s.w - x1, x + s.w - x0) } else { (x0 - x, x1 - x) };
+        let see = Part { rows: (y0 - y) as usize..(y1 - y) as usize, cols: a as usize..z as usize, at: (y0 * self.w + x0) as usize, wide: self.w as usize };
+        let (ink, blend, alpha) = (self.style.ink, self.style.blend, self.style.alpha as u32);
+        // 점의 맨 앞 여덟 비트는 투명한 정도다. 완전히 투명한 점은 세기가 저절로 0 이 된다
+        let part = move |p: u32| div255((255 - (p >> 24)) * alpha);
+        if self.trace.is_some() {
+            for (k, row) in see.rows.enumerate() {
+                let src = &s.px[row * s.w as usize..][see.cols.clone()];
+                for (i, p) in src.iter().enumerate() {
+                    self.note(see.at + k * see.wide + if flip { src.len() - 1 - i } else { i }, part(*p));
                 }
-                continue;
             }
-            let out = &mut self.px[to..to + src.len()];
-            let ink = self.style.ink;
-            let put = |(o, p): (&mut u32, &u32)| *o = if *p == u32::MAX { *o } else { *p };
-            let dye = |c: u32| move |(o, p): (&mut u32, &u32)| *o = if *p == u32::MAX { *o } else { c };
-            match (ink, flip) {
-                (None, false) => out.iter_mut().zip(src).for_each(put),
-                (None, true) => out.iter_mut().zip(src.iter().rev()).for_each(put),
-                (Some(c), false) => out.iter_mut().zip(src).for_each(dye(c)),
-                (Some(c), true) => out.iter_mut().zip(src.iter().rev()).for_each(dye(c)),
-            }
+            return;
+        }
+        let px = &mut self.px[..];
+        match (blend, ink) {
+            (Blend::Alpha, None) if !s.soft && alpha == 255 => each(px, s, see, flip, |d, p| if p == u32::MAX { d } else { p }),
+            (Blend::Alpha, Some(c)) if !s.soft && alpha == 255 => each(px, s, see, flip, move |d, p| if p == u32::MAX { d } else { c }),
+            (Blend::Alpha, None) => each(px, s, see, flip, move |d, p| over(d, p, part(p))),
+            (Blend::Alpha, Some(c)) => each(px, s, see, flip, move |d, p| over(d, c, part(p))),
+            (Blend::Additive, None) => each(px, s, see, flip, move |d, p| add(d, p, part(p))),
+            (Blend::Additive, Some(c)) => each(px, s, see, flip, move |d, p| add(d, c, part(p))),
         }
     }
 
@@ -150,26 +249,27 @@ impl Canvas {
         }
     }
 
-    /// 그리기 하나. 좌표는 화면의 점이다
+    /// 그리기 하나. 좌표는 화면의 점이다. 한 그리기는 같은 점을 두 번 칠하지 않는다: 두 번 섞이면 진해진다
     pub fn paint(&mut self, d: Draw, a: &[i64; 5], text: &str, style: &Style, sprites: &[SpriteD]) {
+        if style.alpha == 0 {
+            return;
+        }
         self.style = *style;
         // 화면 밖 멀리의 좌표도 안전하게
         let v = a.map(|x| x.clamp(-1 << 30, 1 << 30));
         let ink = style.ink;
         let col = |i: usize| ink.unwrap_or(a[i] as u32 & 0xffffff);
-        if let Some(v) = &mut self.owners {
-            v.push(0);
-        }
         match d {
             Draw::Background => self.rect(0, 0, self.w, self.h, col(0)),
             Draw::Rect => self.rect(v[0], v[1], v[2], v[3], col(4)),
             Draw::Frame => {
                 let (x, y, w, h, c) = (v[0], v[1], v[2], v[3], col(4));
+                // 모서리는 가로줄에만 있다
                 if w > 0 && h > 0 {
                     self.rect(x, y, w, 1, c);
-                    self.rect(x, y + h - 1, w, 1, c);
-                    self.rect(x, y, 1, h, c);
-                    self.rect(x + w - 1, y, 1, h, c);
+                    self.rect(x, y + h - 1, w, (h > 1) as i64, c);
+                    self.rect(x, y + 1, 1, h - 2, c);
+                    self.rect(x + w - 1, y + 1, (w > 1) as i64, h - 2, c);
                 }
             }
             Draw::Circle => {
@@ -186,7 +286,7 @@ impl Canvas {
                 let (x, y, x2, y2, c) = (v[0], v[1], v[2], v[3], col(4));
                 let n = (x2 - x).abs().max((y2 - y).abs()).max(1);
                 for i in 0..=n.min(8192) {
-                    self.dot(x + (x2 - x) * i / n, y + (y2 - y) * i / n, c);
+                    self.rect(x + (x2 - x) * i / n, y + (y2 - y) * i / n, 1, 1, c);
                 }
             }
             Draw::Image(s) => self.blit(&sprites[s], v[0], v[1], v[2] != 0),
@@ -253,5 +353,33 @@ impl Canvas {
         chunk(b"IDAT", &z);
         chunk(b"IEND", &[]);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 모든 색과 모든 세기에서, 실수로 셈해 반올림한 것과 같다. 색 셋이 서로 넘어가지 않게 저마다 다른 값을 넣는다
+    #[test]
+    fn mixing_is_exact_for_every_color_and_strength() {
+        let pack = |v: [u32; 3]| v[0] << 16 | v[1] << 8 | v[2];
+        for a in 0..=255u32 {
+            for d in 0..=255u32 {
+                for s in (0..=255u32).step_by(if a % 51 == 0 { 1 } else { 15 }) {
+                    let (ds, ss) = ([d, 255 - d, d ^ 0x5a], [s, s ^ 0xff, 255 - s / 2]);
+                    let want = |f: &dyn Fn(u32, u32) -> u32| pack([0, 1, 2].map(|i| f(ds[i], ss[i])));
+                    // 합이 홀수인 수의 배수로 나뉘므로 꼭 절반인 일은 없다: 정수로 반올림해도 답은 하나다
+                    let round = |x: u32| (2 * x + 255) / 510;
+                    // 그림의 맨 앞 여덟 비트는 색이 아니다
+                    let top = 0x7f00_0000;
+                    assert_eq!(over(pack(ds), pack(ss) | top, a), want(&|d, s| round(s * a + d * (255 - a))), "{a} {d} {s}");
+                    assert_eq!(add(pack(ds), pack(ss) | top, a), want(&|d, s| (d + round(s * a)).min(255)), "{a} {d} {s}");
+                }
+            }
+        }
+        for (a, b) in (0..=255u32).flat_map(|a| (0..=255u32).map(move |b| (a, b))) {
+            assert_eq!(dim(a as u8, b as u8) as u32, (2 * a * b + 255) / 510);
+        }
     }
 }

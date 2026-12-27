@@ -1,0 +1,224 @@
+{
+  "aura.png": {
+    "version": 1,
+    "size": [
+      40,
+      40
+    ],
+    "palette": [
+      "#6ebeff"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  },
+  "burst.png": {
+    "version": 1,
+    "size": [
+      100,
+      20
+    ],
+    "palette": [
+      "#7ea8ff",
+      "#7fa8ff",
+      "#7fa9ff",
+      "#80a9ff",
+      "#81aaff",
+      "#82aaff",
+      "#82abff",
+      "#83abff",
+      "#83acff",
+      "#85adff",
+      "#86aeff",
+      "#87aeff",
+      "#87afff",
+      "#88afff",
+      "#88b0ff",
+      "#89b0ff",
+      "#8ab0ff",
+      "#8ab1ff",
+      "#8bb1ff",
+      "#8bb2ff",
+      "#8cb2ff",
+      "#8cb3ff",
+      "#8db3ff",
+      "#8eb4ff",
+      "#8fb5ff",
+      "#90b5ff",
+      "#91b6ff",
+      "#92b7ff",
+      "#93b7ff",
+      "#93b8ff",
+      "#94b8ff",
+      "#94b9ff",
+      "#95b9ff",
+      "#96baff",
+      "#97baff",
+      "#97bbff",
+      "#98bbff",
+      "#98bcff",
+      "#99bcff",
+      "#9abdff",
+      "#9bbdff",
+      "#9bbeff",
+      "#9cbeff",
+      "#9cbfff",
+      "#9dbfff",
+      "#9dc0ff",
+      "#9ec0ff",
+      "#9fc1ff",
+      "#a0c1ff",
+      "#a0c2ff",
+      "#a2c3ff",
+      "#a3c4ff",
+      "#a6c6ff",
+      "#a6c7ff",
+      "#a7c7ff",
+      "#a8c8ff",
+      "#a9c8ff",
+      "#aac9ff",
+      "#aacaff",
+      "#abcaff",
+      "#accbff",
+      "#adccff",
+      "#aeccff",
+      "#aecdff"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  },
+  "moss.png": {
+    "version": 1,
+    "size": [
+      32,
+      80
+    ],
+    "palette": [
+      "#427a4c",
+      "#427b4c",
+      "#437b4c",
+      "#437c4d",
+      "#447c4d",
+      "#447d4d",
+      "#457d4d",
+      "#457e4d",
+      "#467e4d",
+      "#467f4e",
+      "#47804e",
+      "#48814e",
+      "#48824f",
+      "#49824f",
+      "#49834f",
+      "#4a834f",
+      "#4a844f",
+      "#4b8550",
+      "#4c8550",
+      "#4c8650",
+      "#4d8750",
+      "#4d8851",
+      "#4e8851",
+      "#4e8951",
+      "#4f8951",
+      "#4f8a51",
+      "#508a51",
+      "#508b52",
+      "#518b52",
+      "#518c52",
+      "#518d52",
+      "#528d52",
+      "#528e53",
+      "#538e53",
+      "#538f53",
+      "#548f53",
+      "#549053",
+      "#559154",
+      "#569254"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  },
+  "pool.png": {
+    "version": 1,
+    "size": [
+      128,
+      80
+    ],
+    "palette": [
+      "#20628a",
+      "#21658c",
+      "#22678d",
+      "#23698e",
+      "#246c90",
+      "#257092",
+      "#267193",
+      "#267293",
+      "#277595",
+      "#287796",
+      "#297998",
+      "#2a7c99",
+      "#2b7e9a",
+      "#2d839d",
+      "#2e869f",
+      "#308ca3",
+      "#3290a5",
+      "#3291a5",
+      "#3393a6",
+      "#3495a7",
+      "#78d6d6",
+      "#96e2dc"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  },
+  "rune.png": {
+    "version": 1,
+    "size": [
+      192,
+      24
+    ],
+    "palette": [
+      "#96dcff"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  },
+  "shadow.png": {
+    "version": 1,
+    "size": [
+      14,
+      7
+    ],
+    "palette": [
+      "#000000"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  },
+  "slab.png": {
+    "version": 1,
+    "size": [
+      32,
+      16
+    ],
+    "palette": [
+      "#4a4e68",
+      "#5f637f",
+      "#606480",
+      "#616581",
+      "#636783",
+      "#646884",
+      "#656985",
+      "#666a86",
+      "#676b87",
+      "#686c88"
+    ],
+    "from": "tools/genre_art.py",
+    "source": "이 저장소의 스크립트가 그림",
+    "license": "저장소의 조건과 같음"
+  }
+}

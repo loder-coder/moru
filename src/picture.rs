@@ -13,10 +13,10 @@ pub fn folder(f: &Fence) -> Result<Art, String> {
     Ok(names.into_iter().map(|n| (n.clone(), f.read(&format!("art/{n}"), MOST).and_then(|b| decode(&b)))).collect())
 }
 
-/// 반보다 옅은 점은 투명으로 본다. 엔진에는 반투명이 없다.
+/// 점마다 비치는 정도를 그대로 지킨다
 pub fn decode(b: &[u8]) -> Picture {
     let i = read(b, 1024)?;
-    let px = i.px.iter().map(|p| if p[3] < 128 { u32::MAX } else { (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32 }).collect();
+    let px = i.px.iter().map(|p| if p[3] == 0 { u32::MAX } else { u32::from_be_bytes([255 - p[3], p[0], p[1], p[2]]) }).collect();
     Ok((i.w as i64, i.h as i64, px))
 }
 

@@ -29,6 +29,13 @@ impl Default for Setup {
     }
 }
 
+impl Setup {
+    /// 씨앗만 골라 처음 켠 것인가. 그래야 입력만으로 다시 돌릴 수 있다
+    pub fn plain(&self) -> bool {
+        self.save.is_empty() && self.set.is_empty()
+    }
+}
+
 /// 멈춘 순간. 여기서 이어 돌리면 멈춘 적이 없는 것과 같다
 #[derive(Clone)]
 struct Moment {
@@ -175,7 +182,7 @@ impl Session {
         let set = places(&pr.p, &setup.set)?;
         set.iter().for_each(|(at, v, _)| vm.mem[*at] = *v);
         if !set.is_empty() && broken.is_none() {
-            vm.settle().map_err(|v| format!("그 값으로는 카메라의 자리를 정할 수 없음: {}", v.what))?;
+            vm.settle().map_err(|v| format!("그 값으로는 카메라의 자리나 음량을 정할 수 없음: {}", v.what))?;
         }
         let now = Moment::of(&vm);
         let mut vm = now.wake(&c);
@@ -366,7 +373,7 @@ impl Session {
 
     /// 여기까지의 입력을 scenario 로. expect 는 지금 참이어야 하고, 만든 시나리오를 실제로 돌려 확인한다.
     pub fn scenario(&self, name: &str, intent: &str, expect: &str) -> Result<String, String> {
-        if self.setup != (Setup { seed: self.setup.seed, ..Setup::default() }) {
+        if !self.setup.plain() {
             return Err("save 나 set 으로 바꿔서 켠 게임은 시나리오로 적을 수 없다".into());
         }
         let mut body = String::new();
@@ -398,7 +405,7 @@ impl Session {
             return Err(format!("`{name}`: 이름은 글자, 수, _, - 만"));
         }
         crate::fence::name(name)?;
-        if self.setup != (Setup { seed: self.setup.seed, ..Setup::default() }) {
+        if !self.setup.plain() {
             return Err("save 나 set 으로 바꿔서 켠 게임은 기록 파일로 남길 수 없다".into());
         }
         let name = format!("play/{name}");
@@ -456,9 +463,40 @@ impl Session {
         let pic = |x: &ir::Pic| match x {
             ir::Pic::Sprite(i) => p.sprites[*i].name.clone(),
             ir::Pic::Color(c) => format!("#{c:06x}"),
+            ir::Pic::Flow(f) => p.flows[*f].name.clone(),
         };
-        let kinds: Map<String, Value> = d.kinds.iter().filter(|k| !k.pics.is_empty()).map(|k| (key(k.id), k.pics.iter().map(pic).collect::<Vec<_>>().join(", ").into())).collect();
+        let look = |k: &ir::TileD| -> Value {
+            let all = || k.pics.iter().map(pic).collect::<Vec<_>>().join(", ");
+            match &k.pick {
+                ir::Pick::Around => all().into(),
+                ir::Pick::Seed(s) => json!({ "one_of": all(), "seed": s }),
+                ir::Pick::Join(j) => json!({
+                    "join": j.of.join(", "),
+                    "connects_with": j.with.iter().map(|k| key(*k)).collect::<Vec<_>>(),
+                    "map_edge": if j.bounded { "끊김" } else { "이어짐" },
+                    "looks_at": if j.corners { "네 변과 네 모서리" } else { "네 변" },
+                }),
+            }
+        };
+        let kinds: Map<String, Value> = d.kinds.iter().filter(|k| !k.pics.is_empty()).map(|k| (key(k.id), look(k))).collect();
         let mut o = json!({ "from": from, "cells": [d.w, d.h], "pictures": kinds });
+        // 도는 칸들이 지금 몇 번째 장인지. 같은 클립이면 모든 칸이 같은 장이다
+        let mut moving = Map::new();
+        for (k, f) in d.kinds.iter().flat_map(|k| k.pics.iter().map(move |x| (k, x))).filter_map(|(k, x)| if let ir::Pic::Flow(f) = x { Some((k, &p.flows[*f])) } else { None }) {
+            let (m, name) = (&self.mem()[crate::code::STATE as usize + f.state..], &p.states[f.state].name);
+            let stays = p.anims.iter().find(|a| name.split('.').next() == Some(&a.name)).map(|a| p.arrays[a.len].init[(m[0] * a.frames + m[1]) as usize]);
+            let v = moving.entry(name.clone()).or_insert_with(|| json!({ "frame": m[1], "frames": f.pics.len(), "ticks_in_frame": m[2], "this_frame_stays": stays, "tiles": [] }));
+            let all = v["tiles"].as_array_mut().unwrap();
+            if !all.contains(&key(k.id).into()) {
+                all.push(key(k.id).into());
+            }
+        }
+        if d.kinds.iter().any(|k| matches!(k.pick, ir::Pick::Join(_))) {
+            o["drawn_names"] = "그림 이름 L[E S].2 는 글자 L, 이어진 쪽(N E S W 와 모서리), 움직이면 지금 장(0부터)".into();
+        }
+        if !moving.is_empty() {
+            o["moving"] = moving.into();
+        }
         // 막힘을 게임이 직접 셈하는 층도 있다. 빈 목록은 막힌 칸이 없다는 말로 읽힌다
         let solid: Vec<String> = d.kinds.iter().filter(|k| k.solid).map(|k| key(k.id)).collect();
         if !solid.is_empty() {
@@ -573,6 +611,12 @@ impl Session {
             let [a, b] = [old, new].map(|m| [0, 1].map(|k| m[STATE as usize + d.at + k]));
             if a != b {
                 o.insert(d.name.clone(), json!([{ "x": a[0], "y": a[1] }, { "x": b[0], "y": b[1] }]));
+            }
+        }
+        if let Some(i) = p.mixer {
+            let [a, b] = [old, new].map(|m| sim::volumes(&m[STATE as usize + i..]));
+            if a != b {
+                o.insert("mixer".into(), json!([a, b]));
             }
         }
         for a in p.arrays.iter().filter(|a| !a.konst) {

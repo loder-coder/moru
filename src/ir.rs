@@ -161,6 +161,17 @@ pub enum Scope {
     Layer,
     /// (색, 켜졌는가) 안의 그림들을 한 색으로
     Flash,
+    /// (세기 0~100) 이미 그린 것과 섞는다. 겹치면 방식은 안쪽 것이고 세기는 곱한다
+    Blend(Blend),
+}
+
+/// 이미 칠한 색 d 와 새 색 s 를 섞는 방식. a 는 세기 (0~1)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Blend {
+    /// s * a + d * (1 - a). 비치는 것, 그림자
+    Alpha,
+    /// d + s * a, 255 까지. 빛, 불꽃, 마법
+    Additive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -236,17 +247,78 @@ pub struct SpriteD {
     pub name: String,
     pub w: i64,
     pub h: i64,
-    /// 투명은 u32::MAX
+    /// 0xTTRRGGBB. 맨 앞 두 자리는 투명한 정도다: 0 이면 불투명, 완전히 투명하면 u32::MAX
     pub px: Vec<u32>,
+    /// 비치는 점이 있는가. 없으면 섞는 셈을 하지 않고 옮기기만 한다
+    pub soft: bool,
+}
+impl SpriteD {
+    pub fn new(name: String, w: i64, h: i64, px: Vec<u32>) -> SpriteD {
+        let soft = px.iter().any(|p| *p >> 24 != 0 && *p != u32::MAX);
+        SpriteD { name, w, h, px, soft }
+    }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SoundD {
     pub name: String,
+    pub shape: Shape,
+}
+/// 효과음의 모양. 적지 않은 것은 PLAIN 이다
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Shape {
+    /// 처음 높이와, 끝까지 고르게 바뀌는 양 (Hz)
     pub freq: i64,
     pub slide: i64,
     pub ms: i64,
     pub volume: i64,
+    /// 잡음이 섞인 정도 (%)
     pub noise: i64,
+    pub wave: Wave,
+    /// 네모파에서 높은 쪽의 폭 (%)
+    pub duty: i64,
+    /// 커지는 시간, 그대로 울리는 시간 (밀리초). 나머지 동안 줄어든다
+    pub attack: i64,
+    pub sustain: i64,
+    /// jump_at 밀리초부터 더해지는 높이 (Hz)
+    pub jump: i64,
+    pub jump_at: i64,
+    /// 떨림의 폭 (Hz) 과 1초에 떠는 수
+    pub vibrato: i64,
+    pub vibrato_rate: i64,
+    /// 이 위와 이 아래의 소리를 깎는다 (Hz). 0 이면 깎지 않는다
+    pub low_pass: i64,
+    pub high_pass: i64,
+    /// 자리가 모자랄 때 큰 쪽이 남는다 (0~9)
+    pub priority: i64,
+}
+impl Shape {
+    pub const PLAIN: Shape = Shape {
+        freq: 440,
+        slide: 0,
+        ms: 100,
+        volume: 40,
+        noise: 0,
+        wave: Wave::Rough,
+        duty: 50,
+        attack: 0,
+        sustain: 0,
+        jump: 0,
+        jump_at: 0,
+        vibrato: 0,
+        vibrato_rate: 8,
+        low_pass: 0,
+        high_pass: 0,
+        priority: 5,
+    };
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Wave {
+    /// wave 를 적지 않은 소리: 다듬지 않은 네모파
+    Rough,
+    Square,
+    Triangle,
+    Saw,
+    Sine,
 }
 /// 배경 음악. 한 칸은 16분음표 하나다.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -342,11 +414,11 @@ pub enum Grid {
     /// 게임이 바꿀 수 있는 배열
     Array(usize),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TileD {
     pub id: i64,
-    /// 여럿이면 칸의 (x + y) 번째를 돌아가며
     pub pics: Vec<Pic>,
+    pub pick: Pick,
     pub solid: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -354,6 +426,98 @@ pub enum Pic {
     Sprite(usize),
     /// 칸을 한 색으로 채운다
     Color(u32),
+    /// 움직이는 그림. Program::flows 의 번호
+    Flow(usize),
+}
+/// 타일에서 도는 클립. 같은 클립을 쓰는 칸은 모두 같은 재생을 보므로 언제나 같은 장이다
+#[derive(Clone, Debug)]
+pub struct Flow {
+    /// water.flow
+    pub name: String,
+    /// 엔진이 만든 재생의 자리(states 의 번호). 바로 다음이 지금 장이다
+    pub state: usize,
+    /// 장마다 그림 * 2 + 뒤집기
+    pub pics: Vec<i64>,
+}
+/// 그림이 여럿일 때 칸마다 무엇을 그리는가. 자리와 이웃만 본다: 시간도 카메라도 난수도 들어가지 않는다
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Pick {
+    /// 칸의 (x + y) 번째를 돌아가며
+    Around,
+    /// 자리와 씨앗으로 흩뿌린다
+    Seed(i64),
+    Join(Join),
+}
+/// 이웃과 이어지는 지형
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Join {
+    /// 이어진 것으로 보는 칸의 값들. 자기 자신도 들어 있다
+    pub with: Vec<i64>,
+    /// 맵의 끝을 끊긴 것으로 보는가. 아니면 밖으로 이어진다
+    pub bounded: bool,
+    /// 네 변만 보는가, 모서리도 보는가
+    pub corners: bool,
+    /// mask 마다 pics 의 번호. 쓰이지 않는 자리는 0
+    pub table: Vec<u16>,
+    /// 게임이 적은 그림들의 이름
+    pub of: Vec<String>,
+}
+/// mask 의 자리마다 이름과 이웃
+pub const SIDES: [(&str, i64, i64); 8] = [("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0), ("NE", 1, -1), ("SE", 1, 1), ("SW", -1, 1), ("NW", -1, -1)];
+impl Join {
+    /// 이어진 이웃들: SIDES 의 k 번째면 2^k. 모서리는 양옆의 두 변이 모두 이어졌을 때만 본다 (그래서 256 이 아니라 47 가지다)
+    pub fn mask(&self, (x, y): (i64, i64), (w, h): (i64, i64), id: impl Fn(i64) -> i64) -> usize {
+        let on = |k: usize| {
+            let (a, b) = (x + SIDES[k].1, y + SIDES[k].2);
+            if a < 0 || b < 0 || a >= w || b >= h {
+                return !self.bounded;
+            }
+            self.with.contains(&id(b * w + a))
+        };
+        let mut m = (0..4).filter(|k| on(*k)).map(|k| 1 << k).sum::<usize>();
+        if self.corners {
+            for (k, sides) in [(4, 0b0011), (5, 0b0110), (6, 0b1100), (7, 0b1001)] {
+                if m & sides == sides && on(k) {
+                    m |= 1 << k;
+                }
+            }
+        }
+        m
+    }
+}
+impl TileD {
+    /// 이 칸에 그릴 것: pics 의 번호. id 는 칸 번호(y * w + x)의 값
+    pub fn choose(&self, (x, y): (i64, i64), size: (i64, i64), id: impl Fn(i64) -> i64) -> usize {
+        match &self.pick {
+            Pick::Around => (x + y) as usize % self.pics.len(),
+            Pick::Seed(s) => (scatter(*s, x, y) % self.pics.len() as u64) as usize,
+            Pick::Join(j) => j.table[j.mask((x, y), size, id)] as usize,
+        }
+    }
+}
+/// 자리마다 고르게 흩어진 수 (splitmix64 의 섞기). 같은 씨앗이면 언제 어디서나 같다
+pub fn scatter(seed: i64, x: i64, y: i64) -> u64 {
+    let mut v = seed as u64;
+    for n in [x, y] {
+        v = (v ^ n as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+        v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        v ^= v >> 31;
+    }
+    v
+}
+/// 칸의 꼭짓점에서 본 칸의 네모: 왼쪽, 위, 오른쪽, 아래
+pub fn extent(right: [i64; 2], down: [i64; 2]) -> [i64; 4] {
+    let ends = |a: usize| {
+        let v = [0, right[a], down[a], right[a] + down[a]];
+        (*v.iter().min().unwrap(), *v.iter().max().unwrap())
+    };
+    let ((l, r), (t, b)) = (ends(0), ends(1));
+    [l, t, r, b]
+}
+/// 칸의 네모 안에서 그림의 자리: 아래 가운데에 맞춘다
+pub fn stand([l, _, r, b]: [i64; 4], w: i64, h: i64) -> [i64; 2] {
+    [l + (r - l - w).div_euclid(2), b - h]
 }
 /// 엔진이 만든 이름인가. 게임이 지은 이름에는 점도 괄호도 없다
 pub fn made(name: &str) -> bool {
@@ -460,9 +624,12 @@ pub struct Program {
     pub sprites: Vec<SpriteD>,
     pub sounds: Vec<SoundD>,
     pub musics: Vec<MusicD>,
+    /// 음량의 state 번호. 전체, 음악, 효과음이 이어져 있다
+    pub mixer: Option<usize>,
     pub cameras: Vec<CameraD>,
     pub layers: Vec<LayerD>,
     pub anims: Vec<AnimD>,
+    pub flows: Vec<Flow>,
     pub uses: Uses,
     pub fns: Vec<FnD>,
     pub actions: Vec<ActD>,

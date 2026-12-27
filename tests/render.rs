@@ -3,59 +3,13 @@
 //! 답은 엔진과 다른 방법으로 계산한다. 엔진은 줄을 세워 차례로 칠하고, 여기서는 점마다 맨 위에 올 것을 직접 고른다.
 //! 게임 소스는 시험이 만들어 임시 폴더에서 켠다.
 
+mod common;
+use common::*;
 use moru::project::{self, Level};
 use moru::render::Canvas;
-use moru::session::{Session, Setup};
+use moru::session::Session;
 use moru::sim::{Rng, Trace};
 use moru::watch::{self, Qa};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-struct Game(PathBuf);
-impl Drop for Game {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-impl Game {
-    fn new(src: &str) -> Game {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let d = std::env::temp_dir().join(format!("moru-render-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(d.join("src")).unwrap();
-        std::fs::write(d.join("src/game.moru"), src).unwrap();
-        Game(d)
-    }
-    fn open(&self) -> Session {
-        self.set("")
-    }
-    fn set(&self, set: &str) -> Session {
-        Session::open(&self.0, Setup { set: set.into(), ..Setup::default() }).unwrap_or_else(|e| panic!("{e:#}"))
-    }
-    /// 값을 바꿔 넣은 순간의 화면
-    fn view(&self, set: &str) -> Canvas {
-        self.set(set).frames(&[0]).remove(0)
-    }
-    /// 오류의 코드들
-    fn errors(src: &str) -> Vec<String> {
-        let g = Game::new(src);
-        match Session::open(&g.0, Setup::default()) {
-            Ok(_) => vec![],
-            Err(e) => e["errors"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap().into()).collect(),
-        }
-    }
-    fn proved(&self) {
-        let p = project::open(&self.0).unwrap().unwrap_or_else(|e| panic!("{}", project::diags(&e)));
-        let v = project::verify(&p, Level::Full);
-        assert!(v.ok(), "{}", v.text(&p.p));
-    }
-}
-
-fn at(c: &Canvas, x: i64, y: i64) -> u32 {
-    c.px[(y * c.w + x) as usize]
-}
-fn list(v: impl IntoIterator<Item = i64>) -> String {
-    format!("[{}]", v.into_iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "))
-}
 
 const SCREEN: (i64, i64) = (96, 64);
 
@@ -1103,4 +1057,279 @@ fn a_flash_is_never_hidden_by_a_blink() {
         go(&mut s, "_");
     }
     assert_eq!(seen.iter().collect::<String>(), "FFFFFFo....oooo....oooo....ooooo");
+}
+
+// ── 섞기: 비치는 그림, blend ──
+
+/// 엔진과 따로 셈하는 답. 색마다 실수로 셈해 반올림한다. a 는 0~255
+fn mixed(additive: bool, d: u32, s: u32, a: u32) -> u32 {
+    let one = |shift: u32| {
+        let (d, s, a) = ((d >> shift & 255) as f64, (s >> shift & 255) as f64, a as f64 / 255.0);
+        let v = if additive { d + (s * a).round() } else { s * a + d * (1.0 - a) };
+        v.round().min(255.0) as u32
+    };
+    one(16) << 16 | one(8) << 8 | one(0)
+}
+fn percent(n: i64) -> u32 {
+    (n as f64 * 2.55 + 1e-9).round() as u32
+}
+
+#[test]
+fn png_transparency_is_kept_dot_by_dot() {
+    // 가로는 투명한 정도 0~255 전부, 세로는 여러 색
+    let color = |y: usize| [[255, 255, 255], [0, 0, 0], [200, 30, 90], [17, 180, 250]][y];
+    let px: Vec<[u8; 4]> = (0..4 * 256).map(|i| (i / 256, i % 256)).map(|(y, a)| [color(y)[0], color(y)[1], color(y)[2], a as u8]).collect();
+    let back = [0x000000u32, 0xffffff, 0x41a6f6];
+    let src = "game \"비침\" { screen 260 40 } sprite soft = \"soft.png\" tick { }
+        draw { background(#000000) rect(0, 10, 260, 10, #ffffff) rect(0, 20, 260, 20, #41a6f6)
+          for i in 0 to 2 { image(soft, 2, i * 10 + 2) }  image(soft, 2, 32, true) }";
+    let c = with_art("soft.png", 256, 4, px, src).view("");
+    for y in 0..4i64 {
+        let s = u32::from_be_bytes([0, color(y as usize)[0], color(y as usize)[1], color(y as usize)[2]]);
+        for a in 0..256i64 {
+            for (row, d) in back.iter().enumerate() {
+                assert_eq!(at(&c, 2 + a, row as i64 * 10 + 2 + y), mixed(false, *d, s, a as u32), "{y} {a} {row}");
+            }
+            assert_eq!(at(&c, 2 + 255 - a, 32 + y), mixed(false, back[2], s, a as u32), "뒤집힌 것 {y} {a}");
+        }
+    }
+    // 완전히 투명하면 그대로이고 불투명하면 그림 그대로다
+    assert!(at(&c, 2, 2) == 0 && at(&c, 257, 2) == 0xffffff && at(&c, 257, 4) == 0xc81e5a);
+}
+
+/// 0 과 255 만 있는 그림은 예전과 똑같이 그려진다 (섞는 길을 타지 않는다)
+#[test]
+fn opaque_pictures_are_drawn_as_before() {
+    let mut r = Rng(4);
+    let px: Vec<[u8; 4]> = (0..24 * 24).map(|_| [r.below(256) as u8, r.below(256) as u8, r.below(256) as u8, if r.below(3) == 0 { 0 } else { 255 }]).collect();
+    let want: Vec<Option<u32>> = px.iter().map(|p| (p[3] > 0).then(|| u32::from_be_bytes([0, p[0], p[1], p[2]]))).collect();
+    let g = with_art("solid.png", 24, 24, px, "game \"불투명\" { screen 40 40 } sprite solid = \"solid.png\" tick { } draw { background(#123456) image(solid, 8, 8) }");
+    let c = g.view("");
+    for i in 0..24 * 24i64 {
+        assert_eq!(at(&c, 8 + i % 24, 8 + i / 24), want[i as usize].unwrap_or(0x123456));
+    }
+    let p = project::open(&g.0).unwrap().unwrap_or_else(|e| panic!("{}", project::diags(&e))).p;
+    assert!(!p.sprites[0].soft);
+}
+
+/// 모든 그리기 명령이 점마다 꼭 한 번씩만 섞인다. 두 번 섞이는 점(모서리, 겹친 글자)이 있으면 다른 색이 된다
+#[test]
+fn every_shape_mixes_each_dot_once() {
+    const SHAPES: [&str; 14] = [
+        "background(#8040c0)",
+        "rect(5, 5, 20, 12, #8040c0)",
+        "frame(4, 4, 30, 20, #8040c0)",
+        "frame(4, 4, 1, 9, #8040c0) ",
+        "frame(4, 4, 9, 1, #8040c0) frame(20, 20, 2, 2, #8040c0)",
+        "circle(30, 25, 14, #8040c0)",
+        "line(3, 3, 50, 31, #8040c0) ",
+        "line(50, 60, 47, 4, #8040c0)",
+        "text(2, 2, #8040c0, \"점 Wj가ㅏ,\", 2)",
+        "centered(30, #8040c0, \"AWM\", 1)",
+        "image(leaf, 9, 9, true)",
+        "tiles(floor)",
+        "flash #8040c0 { image(who, 20, 20) }",
+        "flash #8040c0 { image(man, 20, 20, true) }",
+    ];
+    let game = |shape: &str, head: &str| {
+        Game::new(&format!(
+            "game \"한 번\" {{ screen 64 64 }} palette {{ v: #8040c0 }} sprite leaf {{ \"v.vv\" \"vvv.\" }} sprite tile {{ \"vv\" \"v.\" }} sprite man {{ \".GR\" \"G.R\" }}
+            anim body {{ stand = man }} state {{ who: body = body.stand }}
+            map floor_map {{ \"##.#\" \".###\" }} tiles floor = floor_map size (16, 2) {{ '#' = tile }}
+            tick {{ }} draw {{ background(#204060) rect(0, 0, 64, 32, #f0a010) {head} {{ {shape} }} }}"
+        ))
+        .view("")
+    };
+    for shape in SHAPES {
+        let bare = game("", "blend Alpha 0").px;
+        let solid = game(shape, "blend Alpha").px;
+        let hit = solid.iter().filter(|p| **p == 0x8040c0).count();
+        assert!(hit > 1 && solid.iter().zip(&bare).all(|(s, b)| s == b || *s == 0x8040c0), "{shape}");
+        for (mode, additive) in [("Alpha", false), ("Additive", true)] {
+            for n in [0, 25, 50, 75, 100] {
+                let c = game(shape, &format!("blend {mode} {n}"));
+                let want: Vec<u32> = solid.iter().zip(&bare).map(|(s, b)| if *s == 0x8040c0 { mixed(additive, *b, *s, percent(n)) } else { *b }).collect();
+                assert!(c.px == want, "{shape} {mode} {n}");
+            }
+        }
+    }
+}
+
+/// 묶음이 겹치면 방식은 안쪽 것이고 세기는 곱한다. 묶음을 나오면 처음으로 돌아온다
+#[test]
+fn blend_groups_nest_and_end() {
+    let g = Game::new(
+        "game \"겹침\" { screen 64 16 } state { n: int[0 to 100] = 50 } tick { }
+        draw { background(#404040)
+          blend Alpha n {
+            rect(0, 0, 4, 4, #ff8000)
+            blend Additive { rect(4, 0, 4, 4, #ff8000) }
+            blend Additive 50 { rect(8, 0, 4, 4, #ff8000)  blend Alpha 40 { rect(12, 0, 4, 4, #ff8000) } }
+            rect(16, 0, 4, 4, #ff8000)
+          }
+          rect(20, 0, 4, 4, #ff8000)
+          blend Additive { rect(24, 0, 4, 4, #ff8000) rect(24, 0, 4, 4, #ff8000) }
+          rect(28, 0, 4, 4, #ff8000) }",
+    );
+    let (bg, c) = (0x404040, 0xff8000);
+    let mul = |a: u32, b: u32| (a as f64 * b as f64 / 255.0).round() as u32;
+    for n in [0i64, 1, 33, 50, 99, 100] {
+        let v = g.view(&format!("n={n}"));
+        let out = percent(n);
+        let want = [
+            mixed(false, bg, c, out),
+            mixed(true, bg, c, out),
+            mixed(true, bg, c, mul(out, percent(50))),
+            mixed(false, bg, c, mul(mul(out, percent(50)), percent(40))),
+            mixed(false, bg, c, out),
+            c,
+            mixed(true, mixed(true, bg, c, 255), c, 255),
+            c,
+        ];
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(at(&v, i as i64 * 4 + 1, 1), *w, "{n} {i}");
+        }
+    }
+    g.proved();
+}
+
+/// 아무렇게나 겹친 네모들. 줄을 세우든 아니든, 답은 아래에서 위로 하나씩 섞은 것이다
+#[test]
+fn layers_of_blending_match_a_plain_fold() {
+    let mut r = Rng(12);
+    for round in 0..10 {
+        let v = blocks(&mut r, 60);
+        // 방식 0 불투명, 1 Alpha, 2 Additive 와 세기
+        let how: Vec<(i64, i64)> = v.iter().map(|_| (r.below(3) as i64, r.below(101) as i64)).collect();
+        let color: Vec<i64> = v.iter().map(|_| r.below(1 << 24) as i64).collect();
+        let n = v.len();
+        let data = format!(
+            "data how[{n}]: int[0 to 2] = {} data force[{n}]: int[0 to 100] = {} data ink[{n}]: int[0 to 16777215] = {}\n",
+            list(how.iter().map(|h| h.0)),
+            list(how.iter().map(|h| h.1)),
+            list(color.iter().copied())
+        );
+        let one = "{ let c = ink[i] if how[i] == 0 { DRAW } if how[i] == 1 { blend Alpha force[i] { DRAW } } if how[i] == 2 { blend Additive force[i] { DRAW } } }"
+            .replace("DRAW", "rect(bx[i], by[i], bw[i], bh[i], c)");
+        for sorted in [false, true] {
+            let body = if sorted { format!("sorted {{ for i in 0 to LAST {{ layer bl[i] {{ depth bd[i] {one} }} }} }}") } else { format!("for i in 0 to LAST {one}") };
+            let g = Game::new(&table(&v, &format!("{data} tick {{ }} draw {{ background(#336699) {body} }}")));
+            let mut order: Vec<usize> = (0..n).collect();
+            if sorted {
+                order.sort_by_key(|i| (v[*i][4], v[*i][5], *i));
+            }
+            let (w, h) = SCREEN;
+            let want: Vec<u32> = (0..w * h)
+                .map(|p| {
+                    let (x, y) = (p % w, p / w);
+                    order.iter().filter(|i| x >= v[**i][0] && y >= v[**i][1] && x < v[**i][0] + v[**i][2] && y < v[**i][1] + v[**i][3]).fold(0x336699, |d, i| match how[*i] {
+                        (0, _) => color[*i] as u32,
+                        (k, a) => mixed(k == 2, d, color[*i] as u32, percent(a)),
+                    })
+                })
+                .collect();
+            assert!(g.view("").px == want, "{round} {sorted}");
+        }
+    }
+}
+
+#[test]
+fn wrong_blends_are_explained() {
+    let with = |state: &str, body: &str| Game::errors(&format!("game \"x\" {{ screen 64 64 }} state {{ n: int[0 to 200] = 0 {state} }} system s writes n {{ n = 1 }} tick {{ s }} draw {{ {body} }}"));
+    assert!(with("", "blend Alpha 100 { } blend Additive { } blend Alpha min(n, 100) { rect(0, 0, 1, 1, #red) }").is_empty());
+    for (body, code) in [("blend Multiply { }", "E010"), ("blend Alpha 101 { }", "E013"), ("blend Alpha -1 { }", "E013"), ("blend Alpha true { }", "E015"), ("blend Alpha rand(0 to 9) { }", "E019")] {
+        assert_eq!(with("", body), [code], "{body}");
+    }
+    assert_eq!(Game::errors("game \"x\" { screen 64 64 } system s { blend Alpha { } } tick { s } draw { }"), ["E019"]);
+    // 세기가 0~100 을 벗어날 수 있으면 증명하지 못한다
+    let g = Game::new("game \"x\" { screen 64 64 } state { n: int[0 to 101] = 0 } system s writes n { n = 101 } tick { s } draw { blend Alpha n { rect(0, 0, 9, 9, #red) } }");
+    let p = project::open(&g.0).unwrap().unwrap_or_else(|e| panic!("{}", project::diags(&e)));
+    let v = project::verify(&p, Level::Fast);
+    assert!(!v.ok() && v.text(&p.p).contains("V01") && v.text(&p.p).contains("세기"), "{}", v.text(&p.p));
+    // blend 라는 이름을 쓰던 게임은 그대로 돈다
+    assert!(Game::errors(
+        "game \"x\" { screen 64 64 } state { blend: int[0 to 9] = 0 Alpha: int[0 to 9] = 1 } system s writes blend { blend = 1 blend += Alpha } tick { s } draw { rect(blend, 0, 1, 1, #red) }"
+    )
+    .is_empty());
+}
+
+/// 비치는 것 아래에 있는 것은 가려진 것이 아니다. 무엇이 무엇 위에 섞였는지 점마다 물을 수 있다
+#[test]
+fn the_observer_sees_through() {
+    let g = Game::new(
+        "game \"그림자\" { screen 64 64 } pool men[2] { x: int[0 to 60] } start { spawn men { x: 10 } else { } } tick { }
+        draw { background(#204060)
+          for m in men { rect(m.x, 10, 8, 8, #ff0000) }
+          blend Alpha 40 { rect(8, 8, 12, 12, #000000) }
+          blend Additive 50 { circle(40, 40, 6, #ffcc00) }
+          blend Alpha 0 { rect(30, 0, 5, 5, #white) }
+          rect(40, 8, 4, 4, #38b764)  rect(40, 8, 4, 4, #41a6f6)
+          rect(50, 50, 4, 4, #29366f)  blend Additive { rect(50, 50, 4, 4, #ffcc00) } }",
+    );
+    let mut s = g.open();
+    s.step(&Trace::parse(1, "_*5").unwrap().inputs().collect::<Vec<_>>(), None, &mut |_, _| {});
+    let man = &watch::inspect(&s, Some("men[0]"), None).unwrap()["now"]["drawn"][0];
+    assert!(man.get("covered_part").is_none() && man.get("unseen").is_none() && man["box"] == serde_json::json!([10, 10, 8, 8]), "{man}");
+    let all = watch::inspect(&s, None, None).unwrap();
+    let find = |k: &str, v: serde_json::Value| all["drawn_in_order"].as_array().unwrap().iter().find(|d| d["blend"][k] == v).cloned().unwrap_or_default();
+    assert!(find("strength", 40.into())["box"] == serde_json::json!([8, 8, 12, 12]) && find("mode", "Additive".into())["draw"] == "circle", "{all}");
+    assert!(find("strength", 0.into())["unseen"].as_str().unwrap().contains("세기"), "{all}");
+    // 불투명한 것에 덮이면 예전처럼 가려진 것이다. 온 힘으로 더한 빛은 덮지 않는다
+    assert!(all["drawn_in_order"].as_array().unwrap().iter().filter(|d| d["unseen"].as_str().is_some_and(|u| u.contains("가려짐"))).count() == 1, "{all}");
+    let p = watch::inspect(&s, None, Some((12, 12))).unwrap();
+    let (top, under) = (&p["painted_by_top_first"][0], &p["painted_by_top_first"][1]);
+    assert!(top["blend"] == serde_json::json!({ "mode": "Alpha", "strength": 40 }) && top["mixed"] == serde_json::json!({ "over": "#ff0000", "strength_here": 40 }), "{p}");
+    assert!(top["color"] == format!("#{:06x}", mixed(false, 0xff0000, 0, 102)) && p["color"] == top["color"] && under["color"] == "#ff0000" && under.get("mixed").is_none(), "{p}");
+    let v = watch::metrics(&s, None, None, &Qa::default()).unwrap();
+    assert!(v["engine"]["screen"]["alive_but_unseen"].as_object().unwrap().is_empty() && v["look_here"] == serde_json::json!([]), "{v}");
+}
+
+/// 화면이나 창의 끝에 걸친 그림은 걸친 만큼만, 제 점으로 나온다. 점마다 색이 달라서 한 줄이나 한 칸만 어긋나도 드러난다
+#[test]
+fn a_picture_cut_by_an_edge_keeps_its_own_dots() {
+    const W: i64 = 7;
+    const H: i64 = 5;
+    let color = |x: i64, y: i64| (x * 30 + 20, y * 40 + 30, (x * y * 7 + 9) % 256);
+    let dots = |soft: bool| (0..W * H).map(|i| (i % W, i / W)).map(|(x, y)| (color(x, y), if soft { (x * 36 + y) as u8 } else { 255 })).map(|((r, g, b), a)| [r as u8, g as u8, b as u8, a]).collect();
+    for (soft, way) in [(false, "blend Alpha 100"), (true, "blend Alpha 100"), (false, "blend Alpha 60"), (false, "blend Additive 100"), (true, "blend Additive 100")] {
+        let g = with_art(
+            "p.png",
+            W as usize,
+            H as usize,
+            dots(soft),
+            &format!(
+                "game \"끝\" {{ screen 24 20 }} sprite p = \"p.png\" state {{ x: int[-20 to 40] = 0  y: int[-20 to 40] = 0  back: bool = false }}
+                 camera view {{ follow: (0, 0) at: (0, 0) window: (3, 4, 15, 11) }} tick {{ }}
+                 draw {{ background(#141e28) {way} {{ in view {{ image(p, x, y, back) }} }} }}"
+            ),
+        );
+        let mix = |d: i64, s: i64, a: i64| match way {
+            "blend Alpha 60" => (s * a * 60 / 100 + d * (25500 - a * 60) / 100 + 127) / 255,
+            "blend Alpha 100" => (s * a + d * (255 - a) + 127) / 255,
+            _ => (d + (s * a + 127) / 255).min(255),
+        };
+        // 네 끝과 귀퉁이에 걸친 자리, 온전한 자리, 다 나간 자리
+        for (x, y) in [(-3, 2), (12, 2), (4, -2), (4, 8), (-6, -4), (14, 10), (5, 3), (-7, 0), (0, 11)] {
+            for back in [false, true] {
+                let c = g.view(&format!("x={x}, y={y}, back={back}"));
+                for (sx, sy) in (0..24 * 20).map(|i| (i % 24, i / 24)) {
+                    let (px, py) = (sx - 3 - x, sy - 4 - y);
+                    let inside = (3..18).contains(&sx) && (4..15).contains(&sy) && (0..W).contains(&px) && (0..H).contains(&py);
+                    let base = (0x14, 0x1e, 0x28);
+                    let px = if back { W - 1 - px } else { px };
+                    let want = if inside {
+                        let ((r, g, b), a) = (color(px, py), if soft { px * 36 + py } else { 255 });
+                        (mix(base.0, r, a), mix(base.1, g, a), mix(base.2, b, a))
+                    } else {
+                        base
+                    };
+                    let got = at(&c, sx, sy) as i64;
+                    let got = (got >> 16, got >> 8 & 255, got & 255);
+                    // 60% 는 셈의 차례에 따라 1 까지 다를 수 있다. 정확한 답은 렌더러 안의 시험이 본다
+                    let near = |a: i64, b: i64| (a - b).abs() <= (way == "blend Alpha 60") as i64;
+                    assert!(near(got.0, want.0) && near(got.1, want.1) && near(got.2, want.2), "{way} soft={soft} x={x} y={y} back={back} ({sx}, {sy}): {got:?} != {want:?}");
+                }
+            }
+        }
+    }
 }

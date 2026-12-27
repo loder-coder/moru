@@ -1,5 +1,5 @@
 //! 화면 한 장을 그리는 시간을 잰다: `cargo bench --bench render` (1분 안쪽).
-//! 한 부분만 재려면 `-- tiles`, `-- maps`, `-- entities`, `-- mixed`, `-- games`.
+//! 한 부분만 재려면 `-- tiles`, `-- maps`, `-- entities`, `-- mixed`, `-- blend`, `-- terrain`, `-- games`.
 //! 다른 판의 장르 게임과 견주려면 그 폴더를 준다: `-- games C:/옛것/genres`.
 //!
 //! 틱마다 카메라가 움직이며 한 장씩 그린다. 창에 띄우는 시간은 빠지고, 틱(애니메이션과 카메라의 계산)은 따로 적는다.
@@ -9,6 +9,7 @@
 use moru::code::{compile, Code};
 use moru::project;
 use moru::render::Canvas;
+use moru::sim::Rng;
 use moru::vm::{Input, Vm};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
@@ -175,6 +176,91 @@ fn main() {
             let (s, v) = tiles(cell, layers);
             measure(&format!("{v}, 개체 {entities}"), &format!("{v} + 나무 {} + 개체 {entities}", seen(cell, 1) / 6), &build(&Scene { trees: true, entities, ..s }), 0, 500);
         }
+    }
+    if want("blend") {
+        head("섞기: 같은 자리에 같은 넓이를 (480x270 을 덮는 60x54 그림 40장 = 화면 한 겹)");
+        let game = |draw: &str| {
+            std::fs::create_dir_all(tmp.join("src")).unwrap();
+            std::fs::create_dir_all(tmp.join("art")).unwrap();
+            // 불투명한 그림, 점마다 비치는 정도가 다른 그림, 작은 불꽃
+            for (name, w, h, f) in [
+                ("solid", 60, 54, (|_, _| 255) as fn(usize, usize) -> u8),
+                ("soft", 60, 54, |x, y| (x * 7 + y * 11) as u8),
+                ("spark", 8, 8, |x, y| 255 - ((x * 2).abs_diff(7) + (y * 2).abs_diff(7)) as u8 * 16),
+            ] {
+                let px = (0..w * h).map(|i| [(i * 5) as u8, (i * 3) as u8, 200, f(i % w, i / w)]).collect();
+                std::fs::write(tmp.join(format!("art/{name}.png")), moru::picture::write(&moru::snap::Img { w, h, px })).unwrap();
+            }
+            let s = format!(
+                "game \"섞기\" {{ screen 480 270 fps 60 }} sprite solid = \"solid.png\" sprite soft = \"soft.png\" sprite spark = \"spark.png\"
+state {{ t: int[0 to 59] = 0 }} system go writes t {{ t = (t + 1) % 60 }} tick {{ go }}
+draw {{ background(#204060) for i in 0 to 39 {{ image(solid, i % 8 * 60, i / 8 * 54) }} {draw} }}"
+            );
+            std::fs::write(tmp.join("src/game.moru"), s).unwrap();
+            let p = project::open(&tmp).unwrap().unwrap_or_else(|e| panic!("{}", project::diags(&e)));
+            compile(&p.p, true)
+        };
+        let cover = |of: &str| format!("for i in 0 to 39 {{ image({of}, i % 8 * 60, i / 8 * 54) }}");
+        measure("바탕만", "그림 40", &game(""), 0, 1000);
+        measure("+ 불투명한 그림 한 겹", "그림 80", &game(&cover("solid")), 0, 1000);
+        for n in [25, 50, 75] {
+            measure(&format!("+ blend Alpha {n} 한 겹"), "그림 80", &game(&format!("blend Alpha {n} {{ {} }}", cover("solid"))), 0, 1000);
+        }
+        measure("+ 점마다 비치는 PNG 한 겹", "그림 80", &game(&cover("soft")), 0, 1000);
+        measure("+ blend Additive 한 겹", "그림 80", &game(&format!("blend Additive {{ {} }}", cover("solid"))), 0, 1000);
+        measure("+ blend Additive 50, 비치는 PNG 한 겹", "그림 80", &game(&format!("blend Additive 50 {{ {} }}", cover("soft"))), 0, 1000);
+        measure("+ 네 겹 (Alpha 둘, Additive 둘)", "그림 200", &game(&format!("blend Alpha 40 {{ {0} {1} }} blend Additive 40 {{ {0} {1} }}", cover("solid"), cover("soft"))), 0, 500);
+        measure("+ 화면 전체를 어둡게", "네모 1", &game("blend Alpha 40 { background(#000000) }"), 0, 1000);
+        let sparks = |n: usize| format!("blend Additive {{ for i in 0 to {} {{ image(spark, (i * 37 + t) % 480, (i * 53 + t * 2) % 270) }} }}", n - 1);
+        measure("+ 불꽃 512 (8x8, Additive)", "그림 552", &game(&sparks(512)), 0, 1000);
+        measure("+ 불꽃 2048 (8x8, Additive)", "그림 2088", &game(&sparks(2048)), 0, 500);
+        let play = format!("for i in 0 to 63 {{ blend Alpha 35 {{ circle(i % 16 * 30 + 8, i / 16 * 60 + 20, 6, #000000) }} image(spark, i % 16 * 30, i / 16 * 60 + 8) }} {} blend Additive 40 {{ circle(240, 135, 48, #ffcc66) circle(240, 135, 30, #ffcc66) }}", sparks(64));
+        measure("보통 게임: 그림자 64, 불꽃 64, 빛 둘", "그림 168 + 동그라미 66", &game(&play), 0, 1000);
+    }
+    if want("terrain") {
+        head("도는 타일과 이어지는 지형 (480x270, 16x16 칸, 맵 256x256)");
+        let game = |kind: &str, live: bool, count: usize| {
+            std::fs::create_dir_all(tmp.join("src")).unwrap();
+            std::fs::create_dir_all(tmp.join("art")).unwrap();
+            let px = (0..320 * 16).map(|i| [(i * 5) as u8, (i % 320 / 16 * 12) as u8, 200, if (i % 320 + i / 320) % 9 == 0 { 0 } else { 255 }]).collect();
+            std::fs::write(tmp.join("art/set.png"), moru::picture::write(&moru::snap::Img { w: 320, h: 16, px })).unwrap();
+            let cuts: String = (0..20).map(|i| format!("sprite p{i} = \"set.png\" cut ({}, 0, 16, 16) ", i * 16)).collect();
+            let clips: String = (0..5).map(|i| format!("c{i} = [p{i}, p{}, p{}, p{}] ", i + 5, i + 10, i + 15)).collect();
+            let mut r = Rng(5);
+            // 바뀌는 배열은 4096칸까지라 화면을 덮는 64x64 로 잰다
+            let n = if live { 64 } else { 256 };
+            let cell: Vec<bool> = (0..n * n).map(|_| r.below(100) < 62).collect();
+            let (grid, wide, key, set) = if live {
+                let v: Vec<&str> = cell.iter().map(|c| if *c { "1" } else { "0" }).collect();
+                (format!("data first[4096]: int[0 to 1] = [{}] array land[4096]: int[0 to 1] = 0 start {{ for i in 0 to 4095 {{ land[i] = first[i] }} }}", v.join(",")), "wide 64", "1", "0 = p9")
+            } else {
+                let rows: Vec<String> = cell.chunks(n).map(|v| format!("\"{}\"", v.iter().map(|c| if *c { '#' } else { '.' }).collect::<String>())).collect();
+                (format!("map land {{ {} }}", rows.join(" ")), "", "'#'", "'.' = p9")
+            };
+            let layers: String = (0..count).map(|i| format!("tiles g{i} = land {wide} size 16 {{ {key} = {kind} {} }} ", if i == 0 { set } else { "" })).collect();
+            let draws: String = (0..count).map(|i| format!("tiles(g{i}) ")).collect();
+            let s = format!(
+                "game \"지형\" {{ screen 480 270 fps 60 }} {cuts} anim sea {{ {clips} }} {grid} {layers}
+state {{ x: int[0 to 500] = 0 }} system go writes x {{ x = (x + 1) % 500 }} tick {{ go }} camera view {{ follow: (x, x) at: (0, 0) }}
+draw {{ in view {{ {draws} }} }}"
+            );
+            std::fs::write(tmp.join("src/game.moru"), s).unwrap();
+            let p = project::open(&tmp).unwrap().unwrap_or_else(|e| panic!("{}", project::diags(&e)));
+            compile(&p.p, true)
+        };
+        for (name, kind) in [
+            ("멈춘 타일", "p0"),
+            ("도는 타일", "sea.c0"),
+            ("흩뿌린 타일", "[p0, p1, p2] seed 7"),
+            ("이어지는 지형 (네 변)", "join [p0, p1, p2, p3]"),
+            ("이어지는 지형 (모서리까지)", "join [p0, p1, p2, p3, p4]"),
+            ("이어지면서 도는 지형", "join [sea.c0, sea.c1, sea.c2, sea.c3, sea.c4]"),
+        ] {
+            measure(name, "맵 65,536칸", &game(kind, false, 1), 0, 1000);
+        }
+        measure("이어지면서 도는 지형, 세 층", "맵 65,536칸", &game("join [sea.c0, sea.c1, sea.c2, sea.c3, sea.c4]", false, 3), 0, 1000);
+        measure("바뀌는 배열, 이어지지 않음", "배열 4,096칸", &game("p0", true, 1), 0, 1000);
+        measure("바뀌는 배열, 이어짐 (모서리까지)", "배열 4,096칸", &game("join [p0, p1, p2, p3, p4]", true, 1), 0, 1000);
     }
     if want("games") {
         head("진짜 게임 (160x120)");

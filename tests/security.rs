@@ -63,6 +63,12 @@ impl Place {
     }
     /// 여러 도구를 한 서버에서 차례로 부른다: (되었는가, 글)
     fn tools(&self, calls: &[(&str, Value)]) -> Vec<(bool, String)> {
+        let (v, errors) = self.tools_and_errors(calls);
+        assert!(errors.is_empty(), "{errors}");
+        v
+    }
+    /// 표준 오류로 나온 말도 함께
+    fn tools_and_errors(&self, calls: &[(&str, Value)]) -> (Vec<(bool, String)>, String) {
         let mut c = Command::new(exe()).arg("mcp").arg(self.project()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut to = c.stdin.take().unwrap();
         for (i, (name, args)) in calls.iter().enumerate() {
@@ -70,11 +76,12 @@ impl Place {
         }
         drop(to);
         let o = c.wait_with_output().unwrap();
-        assert!(o.status.success() && o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+        let errors = String::from_utf8(o.stderr).unwrap();
+        assert!(o.status.success(), "{errors}");
         let v: Vec<Value> = String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(v.len(), calls.len());
         let text = |v: &Value| v["result"]["content"].as_array().unwrap().iter().find_map(|c| c["text"].as_str().map(String::from)).unwrap();
-        v.iter().map(|v| (v["result"]["isError"] == false, text(v))).collect()
+        (v.iter().map(|v| (v["result"]["isError"] == false, text(v))).collect(), errors)
     }
     /// 사람이 없는 터미널에서 명령을 친다
     fn run(&self, args: &[&str]) -> Output {
@@ -190,7 +197,12 @@ fn made_names_stay_in_their_folder() {
         assert!(ok == (*tool == "game_start") && (ok || why), "{tool} {a}: {said}");
     }
     let names: Vec<_> = std::fs::read_dir(p.project()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert_eq!(names.len(), 2, "만들어진 것이 있음: {names:?}");
+    // 이름을 받지 못한 플레이는 연결이 끝날 때 엔진이 정한 이름으로만 남는다
+    assert!(names.len() == 3 && names.contains(&"proof".into()), "만들어진 것이 있음: {names:?}");
+    for (d, only) in [("proof", "play"), ("proof/play", "auto"), ("proof/play/auto", "0001-g1.trace")] {
+        let names: Vec<_> = std::fs::read_dir(p.project().join(d)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [only], "{d}");
+    }
     p.safe("이름 공격");
     // 대조: 같은 호출에 바른 이름을 주면 된다
     let good =
@@ -216,7 +228,9 @@ fn links_do_not_lead_outside() {
     std::fs::remove_dir(dir.join("art")).unwrap();
     // proof/ 도 마찬가지다
     link(&dir.join("proof"), &out);
-    let r = p.tools(&[("game_start", json!({ "input": "A*1" })), ("game_save_trace", json!({ "name": "x" })), ("check", json!({}))]);
+    let (r, errors) = p.tools_and_errors(&[("game_start", json!({ "input": "A*1" })), ("game_save_trace", json!({ "name": "x" })), ("check", json!({}))]);
+    // 끝날 때 저절로 남기는 것도 밖에는 쓰지 못하고, 못 남겼다고 말한다
+    assert!(errors.contains("적지 못함") && errors.contains("밖을 가리키는 링크"), "{errors}");
     assert!(r[0].0 && !r[1].0, "{r:?}");
     assert!(r[2].1.contains("not_saved"), "검수 결과를 남기지 못한 것을 알려야 함: {}", r[2].1);
     let o = p.run(&["check"]);

@@ -5,6 +5,7 @@ use crate::ir::*;
 use crate::syntax::*;
 use std::collections::{BTreeSet, HashMap};
 
+mod audible;
 mod visual;
 use visual::{fresh, Held};
 
@@ -20,6 +21,7 @@ enum Sym {
     Sound(usize),
     Music(usize),
     Camera(usize),
+    Mixer,
     Layer(usize),
     Fn(usize),
     Action(usize),
@@ -125,7 +127,7 @@ impl Cx {
     }
 }
 
-/// art/ 에서 읽은 그림 하나: 폭, 높이, 점들(투명은 u32::MAX). 읽지 못했으면 까닭.
+/// art/ 에서 읽은 그림 하나: 폭, 높이, 점들(SpriteD::px 와 같은 꼴). 읽지 못했으면 까닭.
 pub type Picture = Result<(i64, i64, Vec<u32>), String>;
 pub type Art = std::collections::BTreeMap<String, Picture>;
 
@@ -955,6 +957,7 @@ impl Ck<'_> {
             }
             SX::Draw(cmd, args) => return self.draw(cx, cmd, args, loc),
             SX::In(n, by, body) => return self.view(cx, n, by, body, loc),
+            SX::Scope(Scope::Blend(m), v, body) => return self.blend(cx, *m, v, body, loc),
             SX::Scope(s, vals, body) => return self.scope(cx, *s, vals, body, loc),
         };
         Some(St { k, loc })
@@ -1289,13 +1292,13 @@ impl Ck<'_> {
                         }
                     });
                     self.declare(n, Sym::Sprite(self.p.sprites.len()), loc);
-                    self.p.sprites.push(SpriteD { name: n.clone(), w, h, px });
+                    self.p.sprites.push(SpriteD::new(n.clone(), w, h, px));
                 }
                 Item::Picture(n, file, cut) => {
                     let cut: Vec<i64> = cut.iter().map(|e| self.konst(e)).collect();
                     let (w, h, px) = self.crop(file, &cut, loc).unwrap_or((1, 1, vec![0]));
                     self.declare(n, Sym::Sprite(self.p.sprites.len()), loc);
-                    self.p.sprites.push(SpriteD { name: n.clone(), w, h, px });
+                    self.p.sprites.push(SpriteD::new(n.clone(), w, h, px));
                 }
                 Item::Music(n, kv) => {
                     let before = self.errs.len();
@@ -1340,29 +1343,12 @@ impl Ck<'_> {
                     self.p.musics.push(m);
                 }
                 Item::Sound(n, kv) => {
-                    let mut s = SoundD { name: n.clone(), freq: 440, slide: 0, ms: 100, volume: 40, noise: 0 };
-                    for (k, e) in kv {
-                        let v = self.konst(e);
-                        let (slot, lo, hi) = match k.as_str() {
-                            "freq" => (&mut s.freq, 20, 8000),
-                            "slide" => (&mut s.slide, -8000, 8000),
-                            "ms" => (&mut s.ms, 5, 3000),
-                            "volume" => (&mut s.volume, 0, 100),
-                            "noise" => (&mut s.noise, 0, 100),
-                            _ => {
-                                self.err("E010", e.loc, format!("sound 에 `{k}` 이(가) 없음")).hint = "freq(Hz) slide(끝까지 변화량 Hz) ms volume(0~100) noise(0~100)".into();
-                                continue;
-                            }
-                        };
-                        *slot = v.clamp(lo, hi);
-                        if v < lo || v > hi {
-                            self.err("E013", e.loc, format!("{k}: {lo}~{hi}"));
-                        }
-                    }
+                    let shape = self.shape(kv, loc);
                     self.declare(n, Sym::Sound(self.p.sounds.len()), loc);
-                    self.p.sounds.push(s);
+                    self.p.sounds.push(SoundD { name: n.clone(), shape });
                 }
                 Item::Camera(c) => self.camera(c, loc),
+                Item::Mixer(v) => self.mixer(v, loc),
                 Item::Fn { name, params, ret, .. } => {
                     let params: Vec<_> = params.iter().map(|p| (p.name.clone(), self.ty(&p.ty))).collect();
                     let ret = self.ty(ret);
@@ -1472,6 +1458,8 @@ impl Ck<'_> {
 
         // 엔진이 만드는 것들
         let follow = self.follow(&cameras, start_cx.as_mut());
+        let mixer = items.iter().find_map(|(it, l)| if let Item::Mixer(v) = it { Some((v, *l)) } else { None });
+        let loudness = mixer.and_then(|(v, l)| self.loudness(v, l, start_cx.as_mut()));
         let play = self.play(&anims);
 
         // 4. 재귀 금지, action을 거친 효과
@@ -1546,8 +1534,9 @@ impl Ck<'_> {
         }
         // 장은 틱의 맨 앞에서 넘어간다. 그래야 모든 system 이 같은 소식(fresh, ended)을 본다
         self.p.systems.splice(0..0, play);
-        // 카메라는 게임이 다 움직인 뒤에 간다
+        // 카메라와 음량은 게임이 다 움직인 뒤에 정한다
         self.p.systems.extend(follow);
+        self.p.systems.extend(loudness);
 
         // 6. 명세
         for (it, loc) in &items {

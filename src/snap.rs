@@ -5,7 +5,7 @@
 //!   https://github.com/Hugo-Dz/spritefusion-pixel-snapper
 //!   https://github.com/bamboo-b/palette-pixel-snapper
 //!   MIT License, Copyright (c) 2025 Hugo Duprez (전문: THIRD_PARTY_NOTICES.md)
-//! 바꾼 것: image/rand 의존을 없애고 moru의 난수와 PNG를 쓴다, 투명은 처음에 둘로 나눈다(엔진에 반투명이 없다),
+//! 바꾼 것: image/rand 의존을 없애고 moru의 난수와 PNG를 쓴다, 투명은 처음에 둘로 나눈다(번진 가장자리를 없애려는 것이다),
 //! 배경 지우기와 결과 평가를 더했다.
 
 use crate::sim::Rng;

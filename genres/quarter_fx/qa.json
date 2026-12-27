@@ -1,0 +1,27 @@
+{
+  "names": {
+    "보석을 주움": "gems kill",
+    "앞을 보고 걷기": "look -> front_walk",
+    "등지고 걷기": "look -> back_walk",
+    "이김": "mode -> Win",
+    "마법을 씀": "cast -> 40",
+    "도깨비불을 쫓음": "wisps kill"
+  },
+  "pairs": [
+    {
+      "after": "gems kill",
+      "expect": "sound pick",
+      "within": 0
+    },
+    {
+      "after": "cast -> 40",
+      "expect": "sound spell",
+      "within": 0
+    },
+    {
+      "after": "wisps kill",
+      "expect": "sparks spawn",
+      "within": 0
+    }
+  ]
+}

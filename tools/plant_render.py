@@ -1,4 +1,5 @@
-# 화면을 만드는 코드(정렬, 카메라, 타일, 애니메이션)에 결함을 심고 tests/render.rs 가 잡는지 본다.
+# 보이는 것과 들리는 것을 만드는 코드(정렬, 카메라, 타일, 애니메이션, 섞기, 소리)에 결함을 심고 시험이 잡는지 본다.
+# 보는 시험은 tests/render.rs, tests/tiles.rs(이음·도는 타일·흩뿌림), tests/sound.rs 와 src/sound.rs(소리·음량)이다.
 # "증명:" 은 엔진이 풀어 쓴 문장을 증명기가 빠뜨리는 결함이고, src/tests.rs 의 무작위 프로그램 시험이 잡아야 한다.
 #
 #   python tools/plant_render.py            프로젝트 폴더에서. 2분 안쪽
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.stdout.reconfigure(encoding="utf-8")
 src = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 work = os.path.join(src, "target", "plant_render")
-SCENE, VIS, CODE, CHECK, SESSION, IR, VC = "src/scene.rs", "src/check/visual.rs", "src/code.rs", "src/check.rs", "src/session.rs", "src/ir.rs", "src/vc.rs"
+SCENE, VIS, CODE, CHECK, SESSION, IR, VC, DRAW, SOUND, HEAR = "src/scene.rs", "src/check/visual.rs", "src/code.rs", "src/check.rs", "src/session.rs", "src/ir.rs", "src/vc.rs", "src/render.rs", "src/sound.rs", "src/check/audible.rs"
 
 # 이름, 파일, 자리(하나뿐이어야 한다), 자리 안에서 바꿀 식, 틀린 식
 PLANTS = [
@@ -28,11 +29,11 @@ PLANTS = [
     ("타일: 오른쪽 끝의 칸을 빠뜨림", SCENE, "(hi - from - 1).div_euclid(step)", "(hi - from - 1).div_euclid(step)", "(hi - from - 1).div_euclid(step) - 1"),
     ("타일: 왼쪽 끝의 칸을 빠뜨림", SCENE, "(lo - from).div_euclid(step) + 1", "(lo - from).div_euclid(step) + 1", "(lo - from).div_euclid(step) + 2"),
     ("타일: 칸보다 큰 그림을 잊음", CODE, "[o.reach[0].min(x), o.reach[1].min(y), o.reach[2].max(x + s.w), b]", "[o.reach[0].min(x), o.reach[1].min(y), o.reach[2].max(x + s.w), b]", "o.reach"),
-    ("타일: 번갈기를 가로로만", SCENE, "(x + y) as usize % v.len()", "(x + y) as usize", "x as usize"),
-    ("타일: 그림을 칸의 왼쪽에 맞춤", CODE, "(r - l - w).div_euclid(2)", "(r - l - w).div_euclid(2)", "0"),
-    ("타일: 그림을 칸의 위에 맞춤", CODE, "b - h]", "b - h", "self.cell[1]"),
+    ("타일: 번갈기를 가로로만", IR, "(x + y) as usize % self.pics.len()", "(x + y) as usize", "x as usize"),
+    ("타일: 그림을 칸의 왼쪽에 맞춤", IR, "(r - l - w).div_euclid(2)", "(r - l - w).div_euclid(2)", "0"),
+    ("타일: 그림을 칸의 위에 맞춤", IR, "b - h]", "b - h", "0 * b"),
     ("타일: 깊이가 칸의 위쪽", SCENE, "corner[1].saturating_add(l.right[1].max(l.down[1]))", "corner[1].saturating_add(l.right[1].max(l.down[1]))", "corner[1]"),
-    ("타일: 바뀌는 판에서 음수 값을 놓침", SCENE, "usize::try_from(mem[*from as usize + i] - lo)", "mem[*from as usize + i] - lo", "mem[*from as usize + i]"),
+    ("타일: 바뀌는 판에서 음수 값을 놓침", CODE, "usize::try_from(id(i) - lo)", "id(i) - lo", "id(i)"),
     ("타일: 막힘이 마지막 점을 안 봄", VIS, ".chain([n - 1]).collect::<BTreeSet<i64>>()", "n - 1", "0"),
     ("타일: 맵의 오른쪽 밖을 한 점 늦게 앎", VIS, "num(d.w * tw - size[0], loc)", "d.w * tw - size[0]", "d.w * tw - size[0] + 1"),
     ("타일: 맵의 위쪽 밖을 모름", VIS, "op(Op::Lt, y.clone(), num(0, loc))", "num(0, loc)", "num(-1, loc)"),
@@ -65,10 +66,55 @@ PLANTS = [
     ("효과: flash 묶음이 조건을 안 봄", SCENE, "Scope::Flash if v[1] != 0", "v[1] != 0", "true"),
     ("효과: 깜빡임이 끝나도 숨음", VIS, "num(8, loc)), num(4, loc))", "num(4, loc)", "num(0, loc)"),
     ("보고: 엔진의 칸이 상태에 섞임", IR, '!made(name) || name.ends_with(".frame")', '!made(name) || name.ends_with(".frame")', "true"),
+    ("그림: 위가 잘린 그림이 첫 줄부터 나옴", DRAW, "rows: (y0 - y) as usize..(y1 - y) as usize", "(y0 - y) as usize..(y1 - y) as usize", "0..(y1 - y0) as usize"),
+    ("그림: 뒤집힌 그림의 반대쪽이 잘림", DRAW, "(x + s.w - x1, x + s.w - x0)", "(x + s.w - x1, x + s.w - x0)", "(x0 - x, x1 - x)"),
+    ("섞기: 반올림을 안 함", DRAW, "let v = v + 0x0080_0080;", "v + 0x0080_0080", "v"),
+    ("섞기: 더하기가 255 를 넘음", DRAW, "(v | ((v >> 8 & 0x0001_0001) * 255)) & 0x00ff_00ff", "(v | ((v >> 8 & 0x0001_0001) * 255))", "v"),
+    ("섞기: 점마다의 투명도를 안 봄", DRAW, "div255((255 - (p >> 24)) * alpha)", "(255 - (p >> 24))", "((p != u32::MAX) as u32 * 255)"),
+    ("섞기: 그림에는 세기가 안 들음", DRAW, " * alpha);", "alpha", "255"),
+    ("섞기: 비치는 그림을 그냥 옮김", DRAW, "(Blend::Alpha, None) if !s.soft &&", "!s.soft", "true"),
+    ("섞기: 뒤집힌 한 색 그림이 세기를 잃음", DRAW, "(Blend::Alpha, Some(c)) => each(px, s, see, flip, move |d, p| over(d, c, part(p)))", "part(p)", "(if flip { 255 } else { part(p) })"),
+    ("섞기: 틀의 모서리를 두 번 칠함", DRAW, "self.rect(x, y + 1, 1, h - 2, c);", "h - 2", "h - 1"),
+    ("섞기: 안쪽 세기가 바깥을 잊음", SCENE, "dim(p.style.alpha, ((v[0]", "p.style.alpha", "255"),
+    ("섞기: 방식을 안 바꿈", SCENE, "p.style.blend = b;", "b", None),
+    ("섞기: 비치는 것이 아래를 덮은 것으로 봄", DRAW, "a == 255 && self.style.blend == Blend::Alpha", "a == 255", "true"),
+    ("섞기: 더하는 빛이 아래를 덮은 것으로 봄", DRAW, "self.style.blend == Blend::Alpha && self.px[i] == 0", "self.style.blend == Blend::Alpha", "true"),
+    ("섞기: 세기의 범위를 증명하지 않음", VIS, "out.push(St { k: S::Let(slot, ty, v), loc: x.loc });", "ty", "None"),
+    ("이음: 모서리를 언제나 봄", IR, "m & sides == sides && on(k)", "m & sides == sides", "true"),
+    ("이음: 맵의 끝이 거꾸로", IR, "return !self.bounded;", "!self.bounded", "self.bounded"),
+    ("이음: 함께 이어지는 칸을 잊음", VIS, "ids.iter().copied().chain(self.cells(with, kind)).map(|k| k.0).collect();", "with", None),
+    ("이음: 동과 서가 바뀜", VIS, "on(if east { 1 } else { 3 })", "if east { 1 } else { 3 }", "if east { 3 } else { 1 }"),
+    ("이음: 세로와 가로가 바뀜", VIS, "            (false, true) => 1,\n            (true, false) => 2,", "1", "2"),
+    ("이음: 안쪽 모서리를 안 그림", VIS, "corners && side && end && !on(corner)", "!on(corner)", "false"),
+    ("이음: 열여섯 장의 차례가 거꾸로", VIS, "return at(m);", "m", "15 - m"),
+    ("이음: 마름모 칸을 네모로 나눔", VIS, "let south = (right[0] * d[1] - right[1] * d[0]) * turn.signum() >= 0;", "right[1] * d[0]", "0 * d[0]"),
+    ("도는 타일: 장 대신 시계를 봄", CODE, "at: STATE + f.state as u32 + 1,", "f.state as u32 + 1", "f.state as u32 + 2"),
+    ("도는 타일: 뒤집힌 클립을 안 뒤집음", SCENE, "image((n >> 1) as usize, n & 1)", "n & 1", "0"),
+    ("도는 타일: 끝나는 클립을 받아들임", VIS, "if self.p.arrays[d.once].init[clip] == 1 {", "self.p.arrays[d.once].init[clip] == 1", "false"),
+    ("흩뿌림: 세로를 안 봄", IR, "for n in [x, y] {", "[x, y]", "[x, x]"),
+    ("흩뿌림: 씨앗을 안 봄", IR, "let mut v = seed as u64;", "seed as u64", "7"),
+    ("소리: 같은 소리가 끝없이 겹침", SOUND, "if same >= SAME {", "same >= SAME", "false"),
+    ("소리: 더 중요한 소리를 뺏음", SOUND, "if self.rank[p.of as usize].1 > mine {", "self.rank[p.of as usize].1 > mine", "false"),
+    ("소리: 효과음이 음악의 음량을 따름", SOUND, "[all * effects * GLIDE, all * music * GLIDE]", "effects", "music"),
+    ("소리: 음악이 전체 음량을 안 따름", SOUND, "all * music * GLIDE]", "all", "100"),
+    ("소리: 음량이 바뀌면 음악이 처음부터", SOUND, "if tune != self.tune {", "tune != self.tune", "tune != self.tune || self.gain.is_some_and(|g| g[1].0 != g[1].1)"),
+    ("소리: 크게 겹치면 넘침", SOUND, "let over = v.abs() - KNEE;", "v.abs() - KNEE", "0"),
+    ("소리: 끝을 조용하게 하지 않음", SOUND, "let down = if i < flat { 1.0 }", "i < flat", "true"),
+    ("소리: 네모파의 폭을 안 봄", SOUND, "            if p < duty {", "p < duty", "p < 0.5"),
+    ("소리: 높은 소리를 안 깎음", SOUND, "filter(&mut raw, s.low_pass, s.high_pass);", "s.low_pass", "0"),
+    ("소리: 두 번째 음으로 뛰지 않음", SOUND, "if s.jump != 0 && i >= at(s.jump_at) {", "s.jump != 0", "false"),
+    ("소리: 장치가 없으면 음악이 멈춰 있음", SOUND, "map_or(0, |w| (p.at + n) % w.len());", "(p.at + n) % w.len()", "p.at"),
+    ("음량: 바뀐 상태를 안 따라감", CHECK, "self.p.systems.extend(loudness);", "extend(loudness)", None),
+    ("음량: 저장된 값으로 켜면 처음에 틀림", HEAR, "        self.p.start.stmts.push(set);", "push(set)", None),
+    ("음량: 길이를 바꿔도 때가 그대로", HEAR, "*slot = was * s.ms / b.ms;", "was * s.ms / b.ms", "was"),
     ("증명: 반복 안의 묶음이 바꾼 것을 잊음", VC, "S::Scope(_, _, body) => self.mods(body, locals, m, inner),", "S::Scope", None),
     ("증명: 묶음 안의 문장을 건너뜀", VC, "                self.block(w, body);\n            }\n", "self.block", None),
 ]
 SPECIAL = {
+    "섞기: 방식을 안 바꿈": ("p.style.blend = b;", "if !crate::plant(N) { p.style.blend = b; }"),
+    "이음: 함께 이어지는 칸을 잊음": ("ids.iter().copied().chain(self.cells(with, kind)).map(|k| k.0).collect();", "ids.iter().copied().chain(self.cells(with, kind)).map(|k| k.0).take(if crate::plant(N) { ids.len() } else { usize::MAX }).collect();"),
+    "음량: 바뀐 상태를 안 따라감": ("self.p.systems.extend(loudness);", "if !crate::plant(N) { self.p.systems.extend(loudness); }"),
+    "음량: 저장된 값으로 켜면 처음에 틀림": ("        self.p.start.stmts.push(set);", "        if !crate::plant(N) { self.p.start.stmts.push(set); }"),
     "증명: 반복 안의 묶음이 바꾼 것을 잊음": ("| S::Scope(_, _, body) => self.mods(body, locals, m, inner),", "=> self.mods(body, locals, m, inner), S::Scope(..) if crate::plant(N) => {} S::Scope(_, _, body) => self.mods(body, locals, m, inner),"),
     "증명: 묶음 안의 문장을 건너뜀": ("                for e in es {\n                    self.ev(w, e);\n                }\n                self.block(w, body);", "                for e in es {\n                    self.ev(w, e);\n                }\n                if !crate::plant(N) { self.block(w, body); }"),
     "정렬: 같은 깊이의 순서가 거꾸로": ("self.keys.push(key(pen.layer, depth, self.queue.len()));", "self.keys.push(key(pen.layer, if crate::plant(N) { depth * 1024 - self.queue.len() as i64 } else { depth }, self.queue.len()));"),
@@ -102,22 +148,27 @@ with open(os.path.join(work, "src/lib.rs"), "a", encoding="utf-8", newline="\n")
     f.write('\npub fn plant(n: usize) -> bool {\n    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n    *ON.get_or_init(|| std::env::var("MORU_PLANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) == n\n}\n')
 
 t = time.time()
-r = subprocess.run(["cargo", "test", "--release", "--lib", "--test", "render", "--no-run", "--message-format=json"], cwd=work, capture_output=True)
-exe = {m["target"]["name"]: m["executable"] for m in map(json.loads, r.stdout.decode("utf-8").splitlines()) if m.get("executable")}
-if len(exe) != 2:
+r = subprocess.run(["cargo", "test", "--release", "--lib", "--test", "render", "--test", "tiles", "--test", "sound", "--no-run", "--message-format=json"], cwd=work, capture_output=True)
+exe = {m["target"]["name"]: m["executable"] for m in map(json.loads, r.stdout.decode("utf-8").splitlines()) if m.get("executable") and m["profile"]["test"]}  # 시험이 아닌 moru.exe 는 뺀다
+if len(exe) != 4:
     msgs = [m["message"]["rendered"] for m in map(json.loads, r.stdout.decode("utf-8").splitlines()) if m.get("reason") == "compiler-message" and m["message"]["level"] == "error"]
     sys.exit("컴파일 실패\n" + "\n".join(msgs)[:3000])
 print(f"빌드 {time.time() - t:.0f}초", flush=True)
 
 
 def run(i):
-    proof = i > 0 and PLANTS[i - 1][0].startswith("증명:")
-    try:
-        r = subprocess.run([exe["moru"], "playback_and_cameras"] if proof else [exe["render"], "--test-threads=3"], cwd=work, capture_output=True, env={**os.environ, "MORU_PLANT": str(i)}, timeout=120)
-    except subprocess.TimeoutExpired:
-        return i, ["시간 초과"]
-    out = r.stdout.decode("utf-8", "replace")
-    return i, [l.split()[1] for l in out.splitlines() if l.startswith("test ") and l.endswith("FAILED")]
+    name = PLANTS[i - 1][0].split(":")[0] if i else ""
+    render, tiles, sound, tones = [exe["render"], "--test-threads=3"], [exe["tiles"], "--test-threads=3"], [exe["sound"]], [exe["moru"], "sound::"]
+    todo = {"증명": [[exe["moru"], "playback_and_cameras"]], "소리": [sound, tones], "음량": [sound], "이음": [tiles], "도는 타일": [tiles], "흩뿌림": [tiles], "": [render, tiles, sound, tones]}.get(name, [render])
+    failed = []
+    for cmd in todo:
+        try:
+            r = subprocess.run(cmd, cwd=work, capture_output=True, env={**os.environ, "MORU_PLANT": str(i)}, timeout=120)
+        except subprocess.TimeoutExpired:
+            failed.append("시간 초과")
+            continue
+        failed += [l.split()[1] for l in r.stdout.decode("utf-8", "replace").splitlines() if l.startswith("test ") and l.endswith("FAILED")]
+    return i, failed
 
 
 want = sys.argv[1:]

@@ -29,6 +29,8 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
         --until \"gems == 5\"    조건이 참이 되면 멈춘다
         --replay <goal>  --tick <n>  --seed <n>  --save \"best=10\"
         --set \"mode=Over, score=40, board[3]=1\"   시작한 뒤 값을 바꾸고 이어 간다
+  moru sound [폴더]            효과음과 음악의 길이, 크기, 음높이를 잰다
+        -o <폴더>              들어 볼 수 있게 WAV 로도 저장 (좋은 소리인지는 사람이 듣고 정한다)
   moru mcp [폴더]              AI 도구가 게임을 켜 둔 채 보고 조작하게 하는 MCP 서버
   moru art                     art/ 의 그림을 검사하고 출처 기록을 확인
   moru art <그림.png>          만들어 온 그림을 진짜 도트로 고쳐 art/ 에 넣기
@@ -147,6 +149,7 @@ fn main() {
         "accept" => accept(&a),
         "audit" => run_audit(&a),
         "sim" | "shot" => simulate(&a, cmd == "shot"),
+        "sound" => sounds(&a),
         "mcp" => mcp::serve(a.dir()),
         "art" => art_command(&a),
         "licenses" => println!("{}\n\n{}\n\n{}", include_str!("../THIRD_PARTY_NOTICES.md"), include_str!("../assets/OFL.txt"), include_str!("../assets/CRATES.txt")),
@@ -332,6 +335,26 @@ fn simulate(a: &Args, shot: bool) {
     }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     exit(s.broken.is_some() as i32);
+}
+
+fn sounds(a: &Args) {
+    let p = open(a);
+    let f = fence(&p.dir);
+    let all = p.p.sounds.iter().map(|s| (&s.name, sound::sound(&s.shape))).chain(p.p.musics.iter().map(|m| (&m.name, sound::music(m))));
+    let to = a.get("o").map(PathBuf::from);
+    if let Some(d) = &to {
+        outside(&f, d, "소리를 저장하");
+        std::fs::create_dir_all(d).unwrap_or_else(|e| die(&format!("{}: {e}", d.display())));
+    }
+    for (name, wave) in all {
+        println!("{name}  {}", sound::facts(&wave));
+        if let Some(d) = &to {
+            let file = d.join(format!("{name}.wav"));
+            output(&f, &file, b"RIFF", "소리");
+            fence::replace(&file, &sound::wav(&wave)).unwrap_or_else(|e| die(&format!("{}: {e}", file.display())));
+        }
+    }
+    println!("\n기계가 잰 것은 모양뿐입니다. 듣기 좋은지, 게임에 어울리는지는 사람이 들어야 압니다.");
 }
 
 fn build(a: &Args) {

@@ -70,8 +70,9 @@ fn verified(name: &str) {
 
 /// 저장된 클리어 기록에서 잰 지표. 장르마다 다른 이름은 그 게임의 qa.json 에만 있다
 fn measured(name: &str, goal: &str) -> (Session, Value) {
-    let mut s = open(name, "");
-    let t = s.pr.trace(goal).unwrap();
+    // 기록에 적힌 씨앗으로 돌려야 그 기록이다
+    let t = open(name, "").pr.trace(goal).unwrap();
+    let mut s = Session::open(&dir(name), Setup { seed: t.seed, ..Setup::default() }).unwrap();
     s.step(&t.inputs().collect::<Vec<_>>(), None, &mut |_, _| {});
     let v = watch::metrics(&s, None, None, &Qa::read(&dir(name)).unwrap()).unwrap();
     let e = &v["engine"];
@@ -236,4 +237,161 @@ fn quarter_view() {
     let (r, l, u) = (go("Right"), go("Left"), go("Up"));
     two_step(&r, &l, 8);
     assert!(u[0].0 != r[0].0 && u[0].0 != u[1].0);
+}
+
+// ── 겉모습과 소리가 모두 있는 장르 게임 (*_fx). 규칙의 증명은 위의 셋과 똑같이 받는다 ──
+
+/// d 위에 s 를 a(0~1) 만큼 섞은 색. 엔진과 따로 실수로 셈한다. 두 번 반올림한 만큼(1)은 다를 수 있다
+fn near(additive: bool, d: u32, s: u32, a: f64, got: u32) -> bool {
+    [16, 8, 0].iter().all(|k| {
+        let (d, s, g) = ((d >> k & 255) as f64, (s >> k & 255) as f64, (got >> k & 255) as f64);
+        ((if additive { (d + s * a).min(255.0) } else { d + (s - d) * a }) - g).abs() <= 1.5
+    })
+}
+fn color(v: &Value) -> u32 {
+    u32::from_str_radix(&v.as_str().unwrap()[1..], 16).unwrap()
+}
+/// 그 점을 칠한 것들. 위에서부터
+fn painted(s: &Session, x: i64, y: i64) -> Vec<Value> {
+    watch::inspect(s, None, Some((x, y))).unwrap()["painted_by_top_first"].as_array().unwrap().clone()
+}
+fn names(v: &[Value]) -> Vec<&str> {
+    v.iter().map(|d| d["draw"].as_str().unwrap()).collect()
+}
+/// 도는 타일이 한 바퀴 도는 동안의 장들: (장, 이어진 틱). 되감아도 같은 화면인지도 본다
+fn loops(name: &str, layer: &str, clip: &str, ticks: u32) -> Vec<(i64, u32)> {
+    let mut s = open(name, "");
+    s.step(&vec![Default::default(); ticks as usize], None, &mut |_, _| {});
+    let first = s.frames(&(0..=ticks).collect::<Vec<_>>());
+    let mut out: Vec<(i64, u32)> = vec![];
+    for t in 0..=ticks {
+        s.goto(t).unwrap();
+        let n = s.tiles(layer).unwrap()["moving"][clip]["frame"].as_i64().unwrap();
+        match out.last_mut().filter(|l| l.0 == n) {
+            Some(l) => l.1 += 1,
+            None => out.push((n, 1)),
+        }
+    }
+    for t in [ticks / 2, 3, ticks, 0] {
+        s.goto(t).unwrap();
+        assert!(s.frames(&[t])[0].px == first[t as usize].px, "{name}: {t}틱으로 되감음");
+    }
+    out
+}
+
+#[test]
+fn topdown_with_looks() {
+    verified("topdown_fx");
+    let (_, v) = measured("topdown_fx", "can_win");
+    let heard = &v["engine"]["sounds"];
+    // 둘씩 맞아야 사라지는 적 셋: 맞을 때마다 소리가 나고, 사라질 때는 터지는 소리가 더 난다
+    assert!(heard["hit"] == 6 && heard["slain"] == 3 && heard["won"] == 1 && v["named"]["names"]["적을 잡음"]["times"] == 3, "{v}");
+    assert_eq!(v["engine"]["mixing"]["had_no_room"], 0);
+    // 이어지는 지형: 칸마다 이웃을 보고 고른다. 물의 왼쪽 위 끝, 마루로 이어지는 길, 횃불 옆의 벽
+    let s = open("topdown_fx", "x=60, y=100");
+    let tile = |x: i64, y: i64| {
+        let (cx, cy) = ((60 + 5 - 80).clamp(0, 160), (100 - 60i64).clamp(0, 120));
+        names(&painted(&s, x * 16 + 8 - cx, y * 16 + 8 - cy)).join(" / ")
+    };
+    assert!(tile(2, 3).starts_with("tile ground[2, 3] image ground.~[E S SE].0") || tile(2, 3).contains("ground.~[E S SE]"), "{}", tile(2, 3));
+    assert!(tile(3, 3).contains("ground.~[N E S W NE SE SW]"), "안쪽 모서리: {}", tile(3, 3));
+    assert!(tile(7, 7).contains("ground.=[E S]"), "{}", tile(7, 7));
+    // 물은 네 장이 10틱씩, 모든 칸이 함께 돈다
+    assert_eq!(loops("topdown_fx", "ground", "water.alone", 45), [(0, 10), (1, 10), (2, 10), (3, 10), (0, 6)]);
+    // 그림자: 발 아래의 땅이 어두워지고, 서 있는 것은 그림자에 물들지 않는다
+    let at_feet = painted(&s, 65, 100 + 5 - 40);
+    assert!(at_feet[0]["draw"] == "image shadow" && at_feet[0]["blend"] == serde_json::json!({ "mode": "Alpha", "strength": 45 }), "{at_feet:?}");
+    let a = at_feet[0]["mixed"]["strength_here"].as_f64().unwrap() / 100.0;
+    assert!(a > 0.4 && near(false, color(&at_feet[1]["color"]), 0, a + 0.004, color(&at_feet[0]["color"])), "{at_feet:?}");
+    // 불빛: 횃불 둘레가 밝아지기만 한다. 멀어지면 닿지 않는다
+    let s = open("topdown_fx", "x=170, y=56");
+    let (cx, cy) = (170 + 5 - 80, 0);
+    let mut last = 256;
+    for far in [0i64, 8, 16, 24] {
+        let v = painted(&s, 152 + far - cx, 72 - cy);
+        let light = v.iter().find(|d| d["draw"] == "image light").unwrap();
+        assert!(light["blend"]["mode"] == "Additive", "{light}");
+        let (over, now) = (color(&light["mixed"]["over"]), color(&light["color"]));
+        let glow = (now >> 16) - (over >> 16);
+        assert!([16, 8, 0].iter().all(|k| now >> k & 255 >= over >> k & 255) && (glow < last || now >> 16 == 255), "{far}: {glow}");
+        last = glow.max(1);
+    }
+    assert!(!names(&painted(&s, 100, 110)).contains(&"image light"));
+    // 비치는 그림자 아래에 있다고 적이 가려진 것은 아니다
+    assert!(v["engine"]["screen"]["alive_but_unseen"].get("foes").is_none_or(|f| f["unseen"].get("covered").is_none()), "{v}");
+}
+
+#[test]
+fn platformer_with_looks() {
+    verified("platformer_fx");
+    let (_, v) = measured("platformer_fx", "can_clear");
+    let (n, heard) = (&v["named"]["names"], &v["engine"]["sounds"]);
+    assert!(n["깸"]["times"] == 1 && n["뛴 수"]["times"] == heard["jump"] && heard["thud"].as_u64().unwrap() >= heard["jump"].as_u64().unwrap() && heard["arrive"] == 1, "{v}");
+    assert_eq!(loops("platformer_fx", "fire", "lava.alone", 40), [(0, 9), (1, 9), (2, 9), (3, 9), (0, 5)]);
+    // 용암에 빠지면: 폭발하는 소리와 빛, 서른 틱 뒤에 처음 자리
+    let mut s = open("platformer_fx", "x=443, y=96");
+    let go = |s: &mut Session, t: &str| s.step(&Trace::parse(1, t).unwrap().inputs().collect::<Vec<_>>(), None, &mut |_, _| {});
+    go(&mut s, "_*18");
+    let fell = watch::events(&s, Some(0), None, &["falls".into(), "sound boom".into(), "burnt".into()], 50).unwrap();
+    assert!(fell["events"].as_array().unwrap().iter().any(|e| e["what"] == "sound boom"), "{fell}");
+    let v = painted(&s, 80, 112);
+    let blast = v.iter().find(|d| d["draw"].as_str().unwrap().contains("blast.boom")).unwrap_or_else(|| panic!("{v:?}"));
+    assert!(blast["blend"]["mode"] == "Additive" && color(&blast["color"]) >> 16 >= color(&blast["mixed"]["over"]) >> 16, "{v:?}");
+    go(&mut s, "_*40");
+    assert!(num(&s, "x") == 24 && num(&s, "falls") == 1 && num(&s, "burnt") == 0);
+    // 내려설 때의 먼지는 비친다
+    let mut s = open("platformer_fx", "");
+    go(&mut s, "_*6, A*1, _*60");
+    let landed = watch::events(&s, Some(8), None, &["sound thud".into()], 9).unwrap()["events"][0]["tick"].as_u64().unwrap() as u32;
+    s.goto(landed + 1).unwrap();
+    let all = watch::inspect(&s, Some("puffs"), None).unwrap();
+    assert!(all["now"]["all"][0]["drawn"][0]["blend"] == serde_json::json!({ "mode": "Alpha", "strength": 80 }), "{all}");
+    // 음악의 크기: 음악만 바뀌고, 다시 틀지 않으며, 게임의 일에는 닿지 않는다
+    let (mut a, mut b) = (open("platformer_fx", ""), open("platformer_fx", ""));
+    go(&mut a, "Right*20, Right+Down*1, Right*10, Right+Down*1, Right*30");
+    go(&mut b, "Right*62");
+    let mix = |s: &Session| s.look(&["mixer".into()]).unwrap()["mixer"].clone();
+    assert!(mix(&a) == serde_json::json!({ "master": 100, "music": 20, "sfx": 85 }) && mix(&b)["music"] == 60);
+    assert!(num(&a, "x") == num(&b, "x") && num(&a, "y") == num(&b, "y"));
+    let e = watch::events(&a, Some(0), None, &["music theme".into(), "volume music".into(), "sound softer".into()], 50).unwrap();
+    let e: Vec<&str> = e["events"].as_array().unwrap().iter().map(|e| e["what"].as_str().unwrap()).collect();
+    assert_eq!((e.iter().filter(|w| **w == "music theme").count(), e.iter().filter(|w| **w == "volume music").count(), e.iter().filter(|w| **w == "sound softer").count()), (1, 2, 2), "{e:?}");
+}
+
+#[test]
+fn quarter_view_with_looks() {
+    verified("quarter_fx");
+    let (_, v) = measured("quarter_fx", "can_win");
+    let heard = &v["engine"]["sounds"];
+    assert!(heard["pick"] == 3 && heard["gone"] == 2 && heard["won"] == 1 && heard["spell"] == v["named"]["names"]["마법을 씀"]["times"], "{v}");
+    assert_eq!(loops("quarter_fx", "over", "pool_water.alone", 50), [(0, 12), (1, 12), (2, 12), (3, 12), (0, 3)]);
+    // 마름모 칸도 맵의 네 이웃으로 이어진다
+    let s = open("quarter_fx", "x=60, y=112, cast=30");
+    let place = |x: i64, y: i64| {
+        let (hx, hy) = (x - y, (x + y).div_euclid(2));
+        let (cx, cy) = ((60 - 112 - 80i64).clamp(-160, 0), (86 - 60i64).clamp(-30, 60));
+        (hx - cx, hy - cy)
+    };
+    let cell = |x: i64, y: i64| {
+        let (sx, sy) = place(x * 16 + 8, y * 16 + 8);
+        names(&painted(&s, sx, sy)).join(" / ")
+    };
+    assert!(cell(4, 5).contains("over.~[N E NE]"), "{}", cell(4, 5));
+    // 오른쪽만 이끼이고 아래는 기둥이다. 그 오른쪽 칸은 왼쪽과 아래가 이끼다
+    assert!(cell(1, 5).contains("over.,[E]") && cell(2, 5).contains("over.,[S W]"), "{} {}", cell(1, 5), cell(2, 5));
+    // 마법진은 서 있는 것 모두의 아래, 몸의 빛은 모두의 위
+    let (hx, hy) = place(60, 112);
+    let on_body = painted(&s, hx, hy);
+    let order = names(&on_body);
+    let rank = |w: &str| order.iter().position(|n| n.contains(w)).unwrap_or_else(|| panic!("{w}: {order:?}"));
+    assert!(rank("aura") < rank("front0") && rank("front0") < rank("slab"), "{order:?}");
+    assert!(on_body[rank("aura")]["blend"] == serde_json::json!({ "mode": "Additive", "strength": 60 }), "{on_body:?}");
+    // 기둥 (5, 7) 에 가려지는 마법진: 기둥이 위에 있고 그 아래에는 마법진이 있다
+    let hidden = (hx - 24..hx + 24).flat_map(|x| (hy - 6..hy + 18).map(move |y| (x, y))).filter(|(x, y)| {
+        let v = painted(&s, *x, *y);
+        let n = names(&v);
+        let find = |w: &str| n.iter().position(|d| d.contains(w));
+        find("image pillar").zip(find("rune.turn")).is_some_and(|(p, r)| p < r)
+    });
+    assert!(hidden.take(20).count() == 20, "마법진이 기둥 뒤로 들어가지 않음");
 }

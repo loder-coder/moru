@@ -9,7 +9,7 @@
 use crate::code::{Code, Wrap, KEYS_NOW, PREV, STATE};
 use crate::diag::Loc;
 use crate::fence::Fence;
-use crate::ir::{self, Draw, Kind, Program, St, K, S};
+use crate::ir::{self, Blend, Draw, Kind, Program, St, K, S};
 use crate::render::Canvas;
 use crate::scene::Paint;
 use crate::session::Session;
@@ -181,6 +181,10 @@ impl<'a> Names<'a> {
                 What::Set(at, a, b) => {
                     let (of, what, ty) = match self.place(*at) {
                         Place::Other => continue,
+                        Place::State(i) if self.p.states[i].name.starts_with("mixer.") => {
+                            let n = format!("volume {}", &self.p.states[i].name[6..]);
+                            (n.clone(), n, self.p.states[i].ty)
+                        }
                         Place::State(i) if ir::made(&self.p.states[i].name) => continue,
                         Place::State(i) => (self.p.states[i].name.clone(), self.p.states[i].name.clone(), self.p.states[i].ty),
                         Place::Cell(n, i) => (self.p.arrays[n].name.clone(), format!("{}[{i}]", self.p.arrays[n].name), self.p.arrays[n].ty),
@@ -295,8 +299,8 @@ pub fn events(s: &Session, from: Option<u32>, to: Option<u32>, only: &[String], 
     for o in only {
         let base = o.split('[').next().unwrap();
         let field = o.split_once("].").map_or(base.to_string(), |x| format!("{base}.{}", x.1));
-        if !known.contains(&field) && !["key ", "sound ", "music ", "goal "].iter().any(|k| o.starts_with(k)) {
-            return Err(format!("`{o}`: 그런 이름이 없음 (있는 것: {}, 그리고 \"key A\", \"sound 이름\", \"music 이름\", \"goal 이름\")", known.join(" ")));
+        if !known.contains(&field) && !["key ", "sound ", "music ", "volume ", "goal "].iter().any(|k| o.starts_with(k)) {
+            return Err(format!("`{o}`: 그런 이름이 없음 (있는 것: {}, 그리고 \"key A\", \"sound 이름\", \"music 이름\", \"volume music\", \"goal 이름\")", known.join(" ")));
         }
     }
     let wanted = |e: &Event| only.is_empty() || only.iter().any(|o| e.of == *o || e.what == *o || e.what.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with(['.', '['])));
@@ -423,29 +427,32 @@ struct Stroke {
     area: Option<[i64; 4]>,
 }
 
-/// 지금 화면을 이루는 그리기들과, 점마다 마지막에 칠한 그리기의 번호(1부터)
-fn strokes(vm: &mut Vm) -> (Vec<Stroke>, Canvas) {
-    let mut cv = Canvas::traced(vm.c.w, vm.c.h);
+/// 지금 화면을 이루는 그리기들. 아래에 칠한 것부터
+fn strokes(vm: &mut Vm) -> Vec<Stroke> {
     let before = vm.watch.replace(vec![]);
-    let _ = vm.draw(&mut cv);
+    let _ = vm.draw(&mut Canvas::new(vm.c.w, vm.c.h));
     let seen = std::mem::replace(&mut vm.watch, before).unwrap();
-    let wrote = cv.owners.clone().unwrap();
-    let mut out: Vec<Stroke> = seen
-        .into_iter()
-        .filter_map(|s| if let What::Draw(p) = s.what { Some((s.lines.first().copied(), s.near, *p)) } else { None })
-        .zip(wrote)
-        .map(|((line, near, paint), wrote)| Stroke { line, near, paint, wrote, visible: 0, area: None })
-        .collect();
-    for (i, id) in cv.px.iter().enumerate().filter(|p| *p.1 > 0) {
-        let (x, y) = (i as i64 % cv.w, i as i64 / cv.w);
-        let s = &mut out[*id as usize - 1];
-        s.visible += 1;
-        // 잠깐 왼쪽 위와 오른쪽 아래로 둔다
-        let a = s.area.get_or_insert([x, y, x, y]);
-        *a = [a[0].min(x), a[1].min(y), a[2].max(x), a[3].max(y)];
+    let stroke = |s: Seen| if let What::Draw(p) = s.what { Some(Stroke { line: s.lines.first().copied(), near: s.near, paint: *p, wrote: 0, visible: 0, area: None }) } else { None };
+    let mut out: Vec<Stroke> = seen.into_iter().filter_map(stroke).collect();
+    // 위의 것부터 거꾸로 칠하면, 새로 칠한 점이 곧 보이는 점이다. 비치는 것은 아래를 덮지 않는다
+    let mut cv = Canvas::traced(vm.c.w, vm.c.h);
+    for (i, s) in out.iter_mut().enumerate().rev() {
+        let p = &s.paint;
+        let m = cv.mark(i as u32 + 1, p.draw, &p.args, &p.text, &p.style, &vm.c.sprites);
+        (s.wrote, s.visible) = (m.wrote, m.visible);
+        s.area = m.area.map(|a| [a[0], a[1], a[2] - a[0] + 1, a[3] - a[1] + 1]);
     }
-    out.iter_mut().filter_map(|s| s.area.as_mut()).for_each(|a| *a = [a[0], a[1], a[2] - a[0] + 1, a[3] - a[1] + 1]);
-    (out, cv)
+    out
+}
+
+/// 화면이 통째로 그림 하나인가 (또는 아무것도 없는가)
+fn blank(c: &Code, all: &[Stroke]) -> bool {
+    let mut seen = all.iter().filter(|s| s.visible > 0);
+    match (seen.next(), seen.next()) {
+        (None, _) => true,
+        (Some(s), None) => s.visible as i64 == c.w * c.h,
+        _ => false,
+    }
 }
 
 fn screen(vm: &mut Vm) -> Vec<u32> {
@@ -589,8 +596,13 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
     // 처음, 태어남, 사라짐, 자리 없음, 가장 많이
     let mut pools: Vec<[u32; 5]> = (0..p.pools.len()).map(|q| n.alive(&start.mem, q).len() as u32).map(|k| [k, 0, 0, 0, k]).collect();
     let mut before = (start.mem.clone(), start.music);
+    // 소리를 내지 않고 자리만 셈한다: 몇이 겹치고 몇이 잘렸는가
+    let mut mixer = crate::sound::Mixer::plan(&p.sounds);
+    let samples = |t: u32| t as i64 * crate::sound::RATE / n.c.fps;
 
     s.retell(from, to, &mut |t, vm| {
+        mixer.tick(&vm.sounds, None, [100; 3]);
+        mixer.skip((samples(t) - samples(t - 1)) as usize);
         let seen = vm.watch.take().unwrap_or_default();
         let facts = n.facts(t, vm, &seen);
         for e in &facts {
@@ -670,8 +682,8 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
         }
         if (t - from).is_multiple_of(every) || t == to {
             looked += 1;
-            let (all, cv) = strokes(vm);
-            if cv.px.iter().all(|x| *x == cv.px[0]) {
+            let all = strokes(vm);
+            if blank(n.c, &all) {
                 empty.push(t);
             }
             let mut of: HashMap<u32, (u32, u32)> = HashMap::new();
@@ -784,6 +796,10 @@ pub fn metrics(s: &Session, from: Option<u32>, to: Option<u32>, qa: &Qa) -> Resu
     if !same.is_empty() {
         o["engine"]["states_never_changed"] = same.into();
     }
+    if mixer.tally.started > 0 {
+        let t = mixer.tally;
+        o["engine"]["mixing"] = json!({ "started": t.started, "most_at_once": t.most, "same_tick_merged": t.merged, "cut_short": t.cut, "had_no_room": t.refused, "room": crate::sound::VOICES });
+    }
     if let Some(v) = s.violation().filter(|_| to == s.tick()) {
         o["engine"]["violation"] = v;
     }
@@ -821,6 +837,16 @@ fn doubts(v: &Value, used: &[String]) -> Vec<Value> {
         if x["ticks"][1].as_u64().zip(x["ticks"][0].as_u64()).is_some_and(|(b, a)| b - a >= BLINK) {
             out.push(json!({ "what": x["longest"], "ticks": x["ticks"], "why": "살아 있는데 화면에 그리지 않았다" }));
         }
+    }
+    let of = |k: &str| e["mixing"][k].as_u64().unwrap_or(0);
+    if (of("cut_short") + of("had_no_room")) * 5 > of("started") {
+        let why = format!(
+            "효과음 {}번 가운데 {}번이 도중에 잘리고 {}번은 자리가 없어 울리지 못했다. 너무 자주 트는 소리를 줄이거나 짧게, 중요한 소리는 priority 를 높인다",
+            of("started") + of("had_no_room"),
+            of("cut_short"),
+            of("had_no_room")
+        );
+        out.push(json!({ "what": "sounds", "why": why }));
     }
     for q in e["screen"]["pools_not_drawn_in_a_loop"].as_array().into_iter().flatten() {
         out.push(json!({ "what": q, "why": "살아 있는 동안 자기 반복문에서 한 번도 그려지지 않았다" }));
@@ -864,7 +890,7 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
     const MOST: usize = 60;
     let n = Names::new(s);
     let mut vm = s.wake();
-    let (all, cv) = strokes(&mut vm);
+    let all = strokes(&mut vm);
     let one = |x: &Stroke| {
         let mut o = json!({ "draw": draw_name(n.c, x), "at": n.at(x.line) });
         if let Some(e) = x.near.first() {
@@ -873,7 +899,12 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         match x.area {
             Some(a) => o["box"] = json!(a),
             None => {
-                o["unseen"] = if x.wrote == 0 { format!("화면 밖이거나 크기가 없음 (자리 {}, {})", x.paint.args[0], x.paint.args[1]) } else { "다른 그림에 모두 가려짐".into() }.into()
+                o["unseen"] = match x.wrote {
+                    0 if x.paint.style.alpha == 0 => "blend 의 세기가 0 이라 보이지 않음".into(),
+                    0 => format!("화면 밖이거나 크기가 없음 (자리 {}, {})", x.paint.args[0], x.paint.args[1]),
+                    _ => "다른 그림에 모두 가려짐".into(),
+                }
+                .into()
             }
         }
         if let Some([layer, depth]) = x.paint.rank {
@@ -881,6 +912,10 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         }
         if let Some(c) = x.paint.style.ink {
             o["flash"] = format!("#{c:06x}").into();
+        }
+        let style = &x.paint.style;
+        if (style.blend, style.alpha) != (Blend::Alpha, 255) {
+            o["blend"] = json!({ "mode": format!("{:?}", style.blend), "strength": style.alpha as u32 * 100 / 255 });
         }
         if x.visible > 0 && x.wrote > x.visible {
             o["covered_part"] = format!("{}%", (x.wrote - x.visible) * 100 / x.wrote).into();
@@ -896,12 +931,17 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         let (mut real, mut ids) = (Canvas::new(n.c.w, n.c.h), Canvas::traced(n.c.w, n.c.h));
         let mut layers = vec![];
         for (k, d) in all.iter().enumerate() {
-            for cv in [&mut real, &mut ids] {
-                cv.paint(d.paint.draw, &d.paint.args, &d.paint.text, &d.paint.style, &n.c.sprites);
-            }
-            if ids.px[i] == k as u32 + 1 {
+            let (p, under) = (&d.paint, real.px[i]);
+            real.paint(p.draw, &p.args, &p.text, &p.style, &n.c.sprites);
+            ids.mark(k as u32 + 1, p.draw, &p.args, &p.text, &p.style, &n.c.sprites);
+            let (last, strength) = ids.touched(i);
+            if last == k as u32 + 1 {
                 let mut o = one(d);
                 o["color"] = format!("#{:06x}", real.px[i]).into();
+                // 섞인 점이면 무엇 위에 얹혔는지도
+                if (p.style.blend, strength) != (Blend::Alpha, 255) {
+                    o["mixed"] = json!({ "over": format!("#{under:06x}"), "strength_here": (strength as u32 * 100 / 255).max(1) });
+                }
                 layers.push(o);
             }
         }
@@ -920,6 +960,9 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
         return Ok(o);
     }
     if let Some(what) = what {
+        if let Some(o) = heard(s, &n, what)? {
+            return Ok(o);
+        }
         let base = what.split(['[', '.']).next().unwrap();
         let state = s.look(&[base.to_string()])?;
         let q = n.p.pools.iter().position(|q| q.name == base);
@@ -1019,10 +1062,50 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
     if count > MOST {
         o["more"] = (count - MOST).into();
     }
-    if cv.px.iter().all(|x| *x == cv.px[0]) {
+    if blank(n.c, &all) {
         o["one_color"] = true.into();
     }
     Ok(o)
+}
+
+/// 효과음, 음악, 음량에 대해 물은 것이면 답한다. 기계가 아는 것은 선언과 파형과 "틀었다" 까지다
+fn heard(s: &Session, n: &Names, what: &str) -> Result<Option<Value>, String> {
+    const NOTE: &str = "선언에서 만든 파형을 잰 것이다. 장치에서 실제로 들렸는지, 어떻게 들리는지는 알 수 없다. 사람이 `moru sound -o 폴더` 로 듣고 정한다";
+    let name = what.strip_prefix("sound ").or(what.strip_prefix("music ")).unwrap_or(what);
+    let sound = n.p.sounds.iter().find(|d| d.name == name).filter(|_| !what.starts_with("music "));
+    let music = n.p.musics.iter().find(|d| d.name == name).filter(|_| !what.starts_with("sound "));
+    let volume = what == "mixer" || what.starts_with("volume");
+    let mut o = json!({ "tick": s.tick(), "what": what });
+    let [all, tunes, effects] = n.p.mixer.map_or([100; 3], |i| [0, 1, 2].map(|k| s.mem()[STATE as usize + i + k]));
+    let latest = |of: &str| -> Result<Value, String> { Ok(if s.tick() == 0 { json!([]) } else { events(s, None, None, &[of.into()], usize::MAX)?["events"].take() }) };
+    if let Some(d) = sound {
+        o["declared"] = serde_json::to_value(d.shape).unwrap();
+        o["waveform"] = crate::sound::facts(&crate::sound::sound(&d.shape));
+        o["volume_now"] = json!({ "master": all, "sfx": effects, "percent": all * effects / 100 });
+        let v = latest(&format!("sound {name}"))?;
+        let v = v.as_array().unwrap();
+        o["played_in_last_600_ticks"] = v.len().into();
+        o["latest"] = v[v.len().saturating_sub(5)..].into();
+        o["note"] = NOTE.into();
+    } else if let Some(d) = music {
+        o["declared"] = json!({ "tempo": d.tempo, "volume": d.volume, "voices": d.voices.iter().map(|v| format!("{:?}", v.0).to_lowercase()).collect::<Vec<_>>() });
+        o["waveform"] = crate::sound::facts(&crate::sound::music(d));
+        o["volume_now"] = json!({ "master": all, "music": tunes, "percent": all * tunes / 100 });
+        o["playing_now"] = (s.music() == Some(name)).into();
+        o["note"] = NOTE.into();
+    } else if volume && n.p.mixer.is_some() {
+        o["now"] = json!({ "master": all, "music": tunes, "sfx": effects });
+        o["heard_percent"] = json!({ "music": all * tunes / 100, "sfx": all * effects / 100 });
+        let mut v = vec![];
+        for k in ["volume master", "volume music", "volume sfx"] {
+            v.extend(latest(k)?.as_array().unwrap().iter().rev().take(5).cloned());
+        }
+        v.sort_by_key(|e| e["tick"].as_u64());
+        o["latest"] = v.into();
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(o))
 }
 
 // ── 견주기 ──
@@ -1196,11 +1279,17 @@ mod tests {
                 assert!(mem == a.mem, "{tag} {n}틱: 적은 일로 되살린 것과 다름");
                 // 그리는 것을 지켜보아도 화면은 같다
                 if n % 500 == 0 {
-                    let (all, ids) = strokes(&mut a);
+                    let all = strokes(&mut a);
                     let real = screen(&mut b);
-                    assert_eq!(all.iter().map(|x| x.visible as usize).sum::<usize>(), ids.px.iter().filter(|p| **p > 0).count());
-                    let mut again = Canvas::new(s.c.w, s.c.h);
-                    all.iter().for_each(|x| again.paint(x.paint.draw, &x.paint.args, &x.paint.text, &x.paint.style, &s.c.sprites));
+                    // 아래에서 위로 칠하며 점마다 마지막에 남은 것을 세어도 보이는 점의 수가 같다 (비치는 것이 없는 게임들이다)
+                    let (mut again, mut ids) = (Canvas::new(s.c.w, s.c.h), Canvas::traced(s.c.w, s.c.h));
+                    for (k, x) in all.iter().enumerate() {
+                        again.paint(x.paint.draw, &x.paint.args, &x.paint.text, &x.paint.style, &s.c.sprites);
+                        ids.mark(k as u32 + 1, x.paint.draw, &x.paint.args, &x.paint.text, &x.paint.style, &s.c.sprites);
+                    }
+                    let mut left = vec![0; all.len() + 1];
+                    (0..real.len()).for_each(|i| left[ids.touched(i).0 as usize] += 1);
+                    assert!(all.iter().zip(&left[1..]).all(|(x, n)| x.visible == *n), "{tag}");
                     assert!(again.px == real && a.mem == b.mem, "{tag}");
                 }
             }
@@ -1396,6 +1485,19 @@ draw { background(#000000)  rect(0, 30, n, 1, #ffffff)  for g in ghosts { if g.x
         let u = metrics(&s, None, None, &Qa::default()).unwrap()["engine"]["screen"]["alive_but_unseen"]["ghosts"]["unseen"].clone();
         let one = |times: u32, from: u32, to: u32| json!({ "times": times, "longest": "ghosts[0]", "ticks": [from, to] });
         assert!(u == json!({ "outside": one(20, 1, 20), "not_drawn": one(30, 21, 50) }), "{u}");
+        // 깜빡임은 말하지 않는다: 15틱을 이어서 그리지 않으면 깜빡임이고, 16틱이면 말한다
+        for (off, says) in [(15, 0), (16, 1)] {
+            let blink = format!(
+                "game \"깜빡임\" {{ screen 64 32 }} state {{ n: int[0 to 60] = 0 }} pool ghosts[1] {{ x: int[0 to 9] }} start {{ spawn ghosts {{ x: 5 }} else {{ }} }}
+                 system go writes n {{ n = min(n + 1, 60) }} tick {{ go }}
+                 draw {{ background(#000000)  rect(0, 30, n, 1, #ffffff)  for g in ghosts {{ if n < 10 or n >= 10 + {off} {{ rect(g.x, 10, 4, 4, #ff0000) }} }} }}"
+            );
+            let t = Temp::new("blink", &blink, "");
+            let mut s = t.open();
+            go(&mut s, "_*50");
+            let v = metrics(&s, None, None, &Qa::default()).unwrap();
+            assert_eq!(v["look_here"].as_array().unwrap().len(), says, "{off} {v}");
+        }
         // 멀쩡한 게임
         let t = Temp::new("match", FIGHT, "");
         let mut s = t.open();

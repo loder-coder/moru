@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MODERN: &str = "2026-07-28";
 
@@ -454,6 +454,99 @@ fn plays_are_not_lost() {
     c.close();
 }
 
+/// 저절로 남은 기록들: (이름, 내용)
+fn left(dir: &Temp) -> Vec<(String, String)> {
+    let all = std::fs::read_dir(dir.0.join("proof/play/auto")).into_iter().flatten().map(|e| e.unwrap().path());
+    // 이름을 읽은 뒤에 서버가 치웠을 수 있다
+    let mut v: Vec<_> = all.filter_map(|p| Some((p.file_name().unwrap().to_str().unwrap().to_string(), std::fs::read_to_string(&p).ok()?))).collect();
+    v.sort();
+    v
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.into(), b.into())
+}
+
+/// 저절로 남은 것이 이렇게 될 때까지 기다린다. 노는 동안 따로 적으므로 답보다 조금 늦다
+fn wait(dir: &Temp, want: &[(String, String)]) {
+    let from = Instant::now();
+    while left(dir) != want {
+        assert!(from.elapsed() < Duration::from_secs(20), "{:?} 이어야 하는데 {:?}", want, left(dir));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 남기지 않은 플레이만, 한 번씩, 옛것을 덮지 않고 남는다. 남은 것은 다시 돌릴 수 있다.
+#[test]
+fn unsaved_plays_are_kept() {
+    let dir = Temp::new("left");
+    let mut c = Client::new(&dir, true);
+    c.good("game_start", json!({ "seed": 7 })); // 가지 않은 게임
+    c.close();
+    assert!(!dir.0.join("proof").exists(), "하지도 않은 플레이가 남음");
+    let mut c = Client::new(&dir, true);
+    c.good("game_start", json!({ "input": "Start*1, _*20" }));
+    wait(&dir, &[pair("0001-g1.trace", "seed 1\nStart*1, _*20\n")]);
+    // g2 는 g1 을 이어서 한 것이므로 g1 은 따로 남지 않는다. 되감은 채 끝나도 가장 멀리 간 데까지 남는다
+    c.good("game_start", json!({ "again": "g1", "input": "A*1" }));
+    c.good("game_step", json!({ "game": "g2", "input": "_*30" }));
+    c.good("game_goto", json!({ "game": "g2", "tick": 3 }));
+    // g3 은 이름을 붙여 남겼고, g4 는 값을 바꿔 켜서 입력만으로는 다시 돌릴 수 없다
+    c.good("game_start", json!({ "input": "_*40" }));
+    wait(&dir, &[pair("0001-g2.trace", "seed 1\nStart*1, _*20, A*1, _*30\n"), pair("0001-g3.trace", "seed 1\n_*40\n")]);
+    c.good("game_save_trace", json!({ "game": "g3", "name": "idle" }));
+    c.good("game_start", json!({ "set": "n=5", "input": "_*300" }));
+    // g5 는 씨앗이 다르다. g1 은 자리를 내주고 닫혔다
+    assert_eq!(c.good("game_start", json!({ "seed": 9, "input": "Start*1, _*5" }))["closed"], "g1");
+    c.close();
+    let first = [pair("0001-g2.trace", "seed 1\nStart*1, _*20, A*1, _*30\n"), pair("0001-g5.trace", "seed 9\nStart*1, _*5\n")];
+    assert_eq!(left(&dir), first);
+    // 남긴 뒤에 더 간 것은 다시 남는다. 이름은 다음 번호다
+    let mut c = Client::new(&dir, false);
+    c.hello();
+    c.good("game_start", json!({ "input": "Start*1, _*20, A*1, _*30" }));
+    let v = c.good("game_compare", json!({ "a": "g1", "b": "play/auto/0001-g2" }));
+    assert!(v["state_first_differs"].is_null() && v["ticks"] == json!([52, 52]), "{v}");
+    c.good("game_save_trace", json!({ "name": "more" }));
+    c.good("game_step", json!({ "input": "_*2" }));
+    // 이름을 붙여 남긴 것도 다른 것으로 바꾸면 더는 남아 있지 않다
+    c.good("game_start", json!({ "seed": 3, "input": "_*4" }));
+    c.good("game_save_trace", json!({ "game": "g2", "name": "short" }));
+    c.good("game_start", json!({ "seed": 4, "input": "_*4" }));
+    c.good("game_save_trace", json!({ "game": "g3", "name": "short", "replace": true }));
+    c.close();
+    let all = left(&dir);
+    assert!(all[..2] == first && all[2..] == [pair("0002-g1.trace", "seed 1\nStart*1, _*20, A*1, _*32\n"), pair("0002-g2.trace", "seed 3\n_*4\n")], "{all:?}");
+    let o = Command::new(exe()).arg("sim").arg(&dir.0).args(["--replay", "play/auto/0002-g1"]).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["tick"] == 54 && v["state"]["mode"] == "Win" && v["state"]["hits"] == 1, "{v}");
+}
+
+/// 긴 일을 하는 도중에 강제로 꺼져도 그 전까지의 플레이는 남는다. 같은 프로젝트의 다른 서버가 남긴 것과 섞이지 않는다.
+#[test]
+fn plays_survive_being_killed() {
+    let dir = Temp::new("cut");
+    // 닿을 수 없는 목표는 30초 동안 찾는다
+    std::fs::write(dir.0.join("spec/spec.moru"), format!("{SPEC}\ngoal never for WIN: reach hits == 9 and n == 0 within 20000")).unwrap();
+    let mut a = Client::new(&dir, false);
+    a.hello();
+    a.good("game_start", json!({ "input": "Start*1, _*20" }));
+    a.send(&json!({ "jsonrpc": "2.0", "id": 900, "method": "tools/call", "params": { "name": "check", "arguments": {} } }).to_string());
+    let one = pair("0001-g1.trace", "seed 1\nStart*1, _*20\n");
+    wait(&dir, std::slice::from_ref(&one));
+    let mut b = Client::new(&dir, true);
+    b.good("game_start", json!({ "input": "Start*1, _*20" }));
+    b.good("game_step", json!({ "input": "A*1" }));
+    let two = pair("0002-g1.trace", "seed 1\nStart*1, _*20, A*1\n");
+    wait(&dir, &[one.clone(), two.clone()]);
+    assert!(a.child.try_wait().unwrap().is_none() && a.from.try_recv().is_err(), "검수가 이미 끝나 시험이 되지 않음");
+    for c in [&mut a, &mut b] {
+        c.child.kill().unwrap();
+        c.child.wait().unwrap();
+    }
+    assert_eq!(left(&dir), [one, two]);
+}
+
 /// 무슨 일이 왜 일어났는지, 어디에 그려졌는지, 고친 뒤 무엇이 달라졌는지를 도구로 알 수 있다.
 #[test]
 fn what_happened_can_be_asked() {
@@ -490,6 +583,41 @@ fn what_happened_can_be_asked() {
     // qa.json 이 잘못되었으면 조용히 넘어가지 않는다
     std::fs::write(dir.0.join("qa.json"), "{ \"names\": { \"x\": \"nothing up\" } }").unwrap();
     assert!(c.bad("game_metrics", json!({ "game": "g2" })).contains("nothing"));
+    c.close();
+}
+
+/// 소리, 음량, 도는 타일, 섞인 점을 새 도구 없이 물을 수 있다. 소리는 "들었다" 고 하지 않는다.
+#[test]
+fn looks_and_sounds_can_be_asked() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for f in std::fs::read_dir(from).unwrap().map(|f| f.unwrap().path()) {
+            let to = to.join(f.file_name().unwrap());
+            if f.is_dir() {
+                copy(&f, &to);
+            } else {
+                std::fs::copy(&f, &to).unwrap();
+            }
+        }
+    }
+    let dir = Temp::new("looks");
+    copy(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("genres/platformer_fx"), &dir.0);
+    let mut c = Client::new(&dir, true);
+    let v = c.good("game_start", json!({ "input": "_*6, A*1, _*40, Down*1, _*3", "look": ["mixer", "x"] }));
+    assert!(v["state"]["mixer"] == json!({ "master": 100, "music": 40, "sfx": 85 }) && v["sounds"]["jump"]["times"] == 1, "{v}");
+    let v = c.good("game_inspect", json!({ "what": "sound jump" }));
+    assert!(v["played_in_last_600_ticks"] == 1 && v["latest"][0]["tick"] == 7 && v["waveform"]["ms"] == 190 && v["note"].as_str().unwrap().contains("알 수 없다"), "{v}");
+    let v = c.good("game_inspect", json!({ "what": "theme" }));
+    assert!(v["playing_now"] == true && v["volume_now"]["percent"] == 40, "{v}");
+    let v = c.good("game_events", json!({ "only": ["volume music", "music theme"] }));
+    assert_eq!(v["events"].as_array().unwrap().len(), 2 + (v["events"][1]["tick"] == 1) as usize, "{v}");
+    let v = c.good("game_inspect", json!({ "what": "fire" }));
+    assert!(v["now"]["moving"]["lava.alone"]["frames"] == 4 && v["now"]["pictures"]["L"]["connects_with"] == json!(["L", "#"]), "{v}");
+    let v = c.good("game_metrics", json!({}));
+    assert!(v["engine"]["mixing"]["room"] == 8 && v["engine"]["mixing"]["had_no_room"] == 0, "{v}");
+    // 구름은 하늘에 섞인다
+    let v = c.good("game_inspect", json!({ "x": 20, "y": 24 }));
+    assert!(v["painted_by_top_first"].as_array().unwrap().iter().any(|d| d["blend"]["mode"] == "Alpha" && d["mixed"]["over"] == "#41a6f6"), "{v}");
     c.close();
 }
 

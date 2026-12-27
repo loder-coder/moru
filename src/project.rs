@@ -55,6 +55,11 @@ pub enum Lock {
     Changed(Vec<String>),
 }
 
+/// 기록 파일의 글: 씨앗 한 줄, 입력 한 줄
+pub fn record(t: &Trace) -> String {
+    format!("seed {}\n{}\n", t.seed, t.show())
+}
+
 impl Project {
     /// 승인 대상: 의도, 규칙 문장, 규칙이 쓰는 이름들의 뜻, 그리고 증명 없이 믿는 것.
     /// 상수 하나만 고쳐도 규칙의 뜻이 달라지고, assume 하나면 무엇이든 증명되므로 함께 잠근다.
@@ -107,7 +112,7 @@ impl Project {
     }
 
     pub fn save_trace(&self, goal: &str, t: &Trace) -> Result<(), String> {
-        Fence::new(&self.dir)?.write(&format!("proof/{goal}.trace"), format!("seed {}\n{}\n", t.seed, t.show()).as_bytes())
+        Fence::new(&self.dir)?.write(&format!("proof/{goal}.trace"), record(t).as_bytes())
     }
 
     /// 모든 assume: 증명 없이 믿는 것

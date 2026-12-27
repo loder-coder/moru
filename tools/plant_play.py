@@ -1,5 +1,5 @@
 # 켜 둔 게임, 관찰, 파일 울타리, MCP 에 결함을 하나씩 심고 시험이 잡는지 본다. 검증기는 plant.py 가 한다.
-# 원본은 건드리지 않고 target/plant-play-* 의 사본에서만 작업한다. 전체 8분쯤.
+# 원본은 건드리지 않고 target/plant-play-* 의 사본에서만 작업한다. 전체 11분쯤.
 #
 #   python tools/plant_play.py [이름의 일부 ..]
 import os, shutil, subprocess, sys, time
@@ -24,14 +24,21 @@ PLANTS = [
     ("관찰: 거짓이라 이른 조건을 참이라고 함", "watch.rs", "if l.kind == Wrap::Else { format!(\"{} 아님\", self.row(l.loc)) } else", "if false { String::new() } else", LIB),
     ("지표: 반응이 한 틱 늦음", "watch.rs", "        let n = Some(n as u32 + 1);", "        let n = Some(n as u32 + 2);", LIB),
     ("지표: 구간의 끝에 걸린 기대도 어긋났다고 함", "watch.rs", "filter(|t| t + w <= to).collect();", "filter(|t| t + w <= to + 1000).collect();", LIB),
-    ("지표: 가려진 원소를 보인다고 함", "watch.rs", "        s.visible += 1;", "        s.visible += 1;\n        out.iter_mut().for_each(|s| s.visible += 1);\n        let s = &mut out[*id as usize - 1];", LIB),
+    ("지표: 가려진 원소를 보인다고 함", "watch.rs", "(s.wrote, s.visible) = (m.wrote, m.visible);", "(s.wrote, s.visible) = (m.wrote, m.wrote);", LIB),
     ("지표: 까닭이 바뀌어도 이어진 것으로 봄", "watch.rs", "if x.1 != why {", "if false && x.1 != why {", LIB),
-    ("살펴볼 곳: 깜빡임도 말함", "watch.rs", "const BLINK: u64 = 15;", "const BLINK: u64 = 0;", ["--test", "genres"]),
+    ("살펴볼 곳: 깜빡임도 말함", "watch.rs", "const BLINK: u64 = 15;", "const BLINK: u64 = 14;", LIB),
     ("살펴볼 곳: 저장할 때 말하지 않음", "mcp.rs", 'if engine["look_here"].as_array().is_some_and(|x| !x.is_empty()) {', 'if engine["look_there"].as_array().is_some_and(|x| !x.is_empty()) {', MCP),
     ("견주기: 죽은 원소의 옛 값도 다르다고 함", "watch.rs", "x[p] == y[q] && (x[p] == 0 || x[p..p + s] == y[q..q + s])", "x[p] == y[q] && x[p..p + s] == y[q..q + s]", LIB),
     ("울타리: 링크를 따라간 곳을 보지 않음", "fence.rs", "p.starts_with(&self.root)", "p.exists()", SAFE),
-    ("울타리: 제자리에 바로 씀", "fence.rs", "let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|_| fs::rename(&tmp, to));", "let made = fs::write(to, bytes);", SAFE),
+    ("울타리: 제자리에 바로 씀", "fence.rs", "let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all())).and_then(|_| fs::rename(&tmp, to));", "let made = fs::write(to, bytes);", SAFE),
     ("울타리: 장치 이름을 받음", "fence.rs", "    } else if device(s) {", "    } else if false && device(s) {", SAFE),
+    ("울타리: 있는 파일에 새 파일을 덮음", "fence.rs", "match fs::OpenOptions::new().write(true).create_new(true).open(&to) {", "match fs::OpenOptions::new().write(true).create(true).truncate(true).open(&to) {", LIB),
+    ("저절로 남기기: 노는 동안 적지 않음", "plays.rs", "while over.recv_timeout(EVERY) == Err(RecvTimeoutError::Timeout) {", "while over.recv_timeout(EVERY) == Err(RecvTimeoutError::Timeout) && false {", MCP),
+    ("저절로 남기기: 다시 돌릴 수 없는 것도 남김", "mcp.rs", "if s.setup.plain() {", "if s.setup.plain() || true {", MCP),
+    ("저절로 남기기: 이름 붙인 것을 또 남김", "plays.rs", "p.named.push((name.into(), t));", "let _ = t;", MCP),
+    ("저절로 남기기: 바꿔치운 이름을 아직 있다고 봄", "plays.rs", "p.named.retain(|n| n.0 != name);", "", MCP),
+    ("저절로 남기기: 이어서 한 것의 앞부분도 남김", "plays.rs", ".chain(needed.iter().map(|j| &self.all[*j].now))", "", MCP),
+    ("저절로 남기기: 겹친 것을 치우지 않음", "plays.rs", "fence.remove(&f)?;", "let _ = f;", MCP),
     ("MCP: 모르는 판을 받음", "mcp.rs", "            Some(v) if *v != MODERN => {", "            Some(v) if *v != MODERN && v.is_null() => {", MCP),
 ]
 
@@ -68,6 +75,10 @@ def side(k):
     return caught
 
 
+# 코드가 바뀌어 자리를 잃은 결함은 심기지 않는다. 조용히 지나가면 잡은 줄 안다
+lost = [j[0] for j in jobs if j[2] and open(os.path.join(src, "src", j[1]), encoding="utf-8").read().count(j[2]) != 1]
+if lost:
+    sys.exit("자리를 못 찾음: " + ", ".join(lost))
 with ThreadPoolExecutor(SIDES) as pool:
     caught = sum(pool.map(side, range(SIDES)))
 print(f"{len(jobs) - 3}종 중 {caught}종 잡음")

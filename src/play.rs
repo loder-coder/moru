@@ -56,10 +56,7 @@ pub fn play(c: &Code, badge: &str, trace: Option<Trace>, save: PathBuf) -> Resul
             }
         }
         vm.tick(i).map_err(fail)?;
-        for n in &vm.sounds {
-            sound.play(*n as usize);
-        }
-        sound.tune(vm.music);
+        sound.tick(&vm.sounds, vm.music, vm.volume());
         if let Some(s) = &mut store {
             if s.keep(vm.saved()).is_err() {
                 win.set_title(&format!("{title} — 저장할 수 없음"));
@@ -219,278 +216,255 @@ mod pad {
 }
 
 /// 소리 만들기: 파형을 미리 계산해 둔다.
-mod synth {
-    use crate::ir::{Beat, MusicD, SoundD, Voice};
-
-    pub const RATE: i64 = 44100;
-
-    /// 짧은 효과음 하나
-    pub fn sound(s: &SoundD) -> Vec<i16> {
-        let n = (s.ms * RATE / 1000).max(1);
-        let mut phase = 0.0f64;
-        let mut seed = 1u32;
-        let mut hiss = 0.0;
-        (0..n)
-            .map(|i| {
-                let t = i as f64 / n as f64;
-                let f = (s.freq as f64 + s.slide as f64 * t).max(20.0);
-                let before = phase;
-                phase = (phase + f / RATE as f64).fract();
-                if phase < before {
-                    hiss = noise(&mut seed);
-                }
-                let square = if phase < 0.5 { 1.0 } else { -1.0 };
-                let k = s.noise as f64 / 100.0;
-                let v = square * (1.0 - k) + hiss * k;
-                (v * (1.0 - t) * s.volume as f64 / 100.0 * 9000.0) as i16
-            })
-            .collect()
-    }
-
-    fn noise(seed: &mut u32) -> f64 {
-        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (*seed >> 16) as f64 / 32768.0 - 1.0
-    }
-
-    /// 한 바퀴 분량의 음악. 짧은 줄은 가장 긴 줄에 맞춰 되풀이한다.
-    pub fn music(m: &MusicD) -> Vec<i16> {
-        let step = (RATE * 60 / m.tempo / 4) as usize;
-        let steps = m.voices.iter().map(|v| v.1.len()).max().unwrap_or(1);
-        let mut mix = vec![0f64; steps * step];
-        for (kind, beats) in &m.voices {
-            let mut at = 0;
-            while at < steps {
-                let beat = beats[at % beats.len()];
-                let mut len = 1;
-                while at + len < steps && beats[(at + len) % beats.len()] == Beat::Hold {
-                    len += 1;
-                }
-                let out = &mut mix[at * step..(at + len) * step];
-                match beat {
-                    Beat::Note(n) => tone(out, *kind, 440.0 * 2f64.powf((n as f64 - 69.0) / 12.0)),
-                    Beat::Hit(c) => hit(out, c),
-                    Beat::Rest | Beat::Hold => {}
-                }
-                at += len;
-            }
-        }
-        let k = m.volume as f64 / 100.0 * 7000.0;
-        mix.iter().map(|v| (v * k).clamp(-32000.0, 32000.0) as i16).collect()
-    }
-
-    fn tone(out: &mut [f64], kind: Voice, f: f64) {
-        let (n, d) = (out.len() as f64, f / RATE as f64);
-        let duty = if kind == Voice::Pulse { 0.25 } else { 0.5 };
-        // 네모파의 꺾이는 자리를 부드럽게 해서 귀에 거슬리는 잡음을 줄인다
-        let blep = |p: f64| {
-            if p < d {
-                let t = p / d;
-                2.0 * t - t * t - 1.0
-            } else if p > 1.0 - d {
-                let t = (p - 1.0) / d;
-                t * t + 2.0 * t + 1.0
-            } else {
-                0.0
-            }
-        };
-        let mut p = 0.0f64;
-        for (i, o) in out.iter_mut().enumerate() {
-            let t = i as f64;
-            let v = match kind {
-                Voice::Triangle => 1.0 - 4.0 * ((p + 0.75).fract() - 0.5).abs(),
-                _ => 0.45 * ((if p < duty { 1.0 } else { -1.0 }) + blep(p) - blep((p + 1.0 - duty).fract())),
-            };
-            let fall = 0.6 + 0.4 * (-t / (0.12 * RATE as f64)).exp();
-            let edge = (t / 130.0).min((n - t) / 700.0).min(1.0); // 시작과 끝의 딱 소리를 막는다
-            *o += v * fall * edge;
-            p = (p + d).fract();
-        }
-    }
-
-    fn hit(out: &mut [f64], kind: char) {
-        let (mut seed, mut p, mut last) = (7u32, 0.0f64, 0.0);
-        let ms = RATE as f64 / 1000.0;
-        let n = out.len() as f64;
-        for (i, o) in out.iter_mut().enumerate() {
-            let t = i as f64 / ms;
-            let x = noise(&mut seed);
-            let v = match kind {
-                'k' => {
-                    p += (45.0 + 110.0 * (-t / 25.0).exp()) / RATE as f64;
-                    1.2 * (p * std::f64::consts::TAU).sin() * (-t / 70.0).exp()
-                }
-                's' => {
-                    p += 185.0 / RATE as f64;
-                    (0.6 * x + 0.4 * (p * std::f64::consts::TAU).sin()) * (-t / 45.0).exp()
-                }
-                _ => 0.35 * (x - last) * (-t / 14.0).exp(),
-            };
-            last = x;
-            *o += v * ((n - i as f64) / 300.0).min(1.0);
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// 주파수 f의 세기 (괴르첼)
-        fn power(v: &[i16], f: f64) -> f64 {
-            let w = f / RATE as f64 * std::f64::consts::TAU;
-            let (a, b) = v.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, x)| (a + *x as f64 * (w * i as f64).cos(), b + *x as f64 * (w * i as f64).sin()));
-            (a * a + b * b).sqrt() / v.len() as f64
-        }
-
-        #[test]
-        fn music_plays_the_written_notes() {
-            use Beat::*;
-            let m = |kind, beats: Vec<Beat>| MusicD { name: "m".into(), tempo: 120, volume: 50, voices: vec![(kind, beats)] };
-            for kind in [Voice::Square, Voice::Pulse, Voice::Triangle] {
-                // A4(440Hz) 네 칸, 쉼 네 칸, C5(523Hz) 네 칸, 쉼 네 칸
-                let v = music(&m(kind, vec![Note(69), Hold, Hold, Hold, Rest, Rest, Rest, Rest, Note(72), Hold, Hold, Hold, Rest, Rest, Rest, Rest]));
-                assert_eq!(v.len(), 16 * 5512);
-                let part = |i: usize| &v[i * 4 * 5512..(i + 1) * 4 * 5512];
-                assert!(power(part(0), 440.0) > 8.0 * power(part(0), 523.25), "{kind:?}");
-                assert!(power(part(2), 523.25) > 8.0 * power(part(2), 440.0), "{kind:?}");
-                assert!(part(1).iter().chain(part(3)).all(|x| *x == 0));
-                assert!(v.iter().all(|x| x.unsigned_abs() < 20000));
-                // 끊김 없이 되풀이되도록 양 끝은 조용하다
-                assert!(v[0].abs() < 200 && v[v.len() - 1].abs() < 200);
-            }
-            // 짧은 줄은 되풀이된다
-            let mut two = m(Voice::Drum, vec![Hit('k'), Rest]);
-            two.voices.push((Voice::Triangle, vec![Rest; 8]));
-            let v = music(&two);
-            assert_eq!(v[..2 * 5512], v[6 * 5512..]);
-            assert!(v.iter().any(|x| *x != 0));
-        }
-    }
-}
-
-#[cfg(windows)]
-mod audio {
-    //! winmm: 목소리마다 장치를 하나씩 열면 윈도우가 섞어 준다.
-    use super::synth::{self, RATE};
+/// 소리를 장치로 보낸다. 섞기는 sound::Mixer 가 하고, 여기서는 따로 도는 줄기 하나가 장치의 빈 조각을 채운다.
+/// 창이 멈칫해도 소리는 끊기지 않고, 장치가 없거나 도중에 사라져도 게임은 그대로 간다.
+pub mod audio {
     use crate::ir::{MusicD, SoundD};
+    use crate::sound::Mixer;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
 
-    #[repr(C)]
-    struct Format {
-        tag: u16,
-        channels: u16,
-        rate: u32,
-        bytes: u32,
-        align: u16,
-        bits: u16,
-        extra: u16,
-    }
-    #[repr(C)]
-    struct Header {
-        data: *const i16,
-        len: u32,
-        recorded: u32,
-        user: usize,
-        flags: u32,
-        loops: u32,
-        next: *mut Header,
-        reserved: usize,
-    }
-    #[link(name = "winmm")]
-    extern "system" {
-        fn waveOutOpen(h: *mut isize, id: u32, f: *const Format, cb: usize, inst: usize, flags: u32) -> u32;
-        fn waveOutPrepareHeader(h: isize, hdr: *mut Header, size: u32) -> u32;
-        fn waveOutUnprepareHeader(h: isize, hdr: *mut Header, size: u32) -> u32;
-        fn waveOutWrite(h: isize, hdr: *mut Header, size: u32) -> u32;
-        fn waveOutReset(h: isize) -> u32;
-        fn waveOutClose(h: isize) -> u32;
+    /// 장치에 한 번에 건네는 표본 (11.6밀리초)
+    pub const BLOCK: usize = 512;
+
+    /// 소리를 받는 곳. 진짜는 Speaker 이고, 시험에서는 마음대로 고장 나는 가짜를 쓴다
+    pub trait Sink {
+        /// 빈 조각을 모두 채우고, 다음 조각이 빌 때까지 기다린다.
+        /// 돌려주는 것은 채우기 전에 장치가 굶었는가. 장치가 사라졌으면 None
+        fn feed(&mut self, fill: &mut dyn FnMut(&mut [i16])) -> Option<bool>;
     }
 
-    const SIZE: u32 = std::mem::size_of::<Header>() as u32;
-    /// 처음과 끝이 같은 조각이면 장치가 알아서 되풀이한다
-    const LOOP: u32 = 4 | 8;
-
-    struct Out {
-        h: isize,
-        hdr: Box<Header>,
-    }
-
-    impl Out {
-        /// 소리 장치가 없으면 None. 그때는 조용히 진행한다.
-        fn open() -> Option<Out> {
-            let f = Format { tag: 1, channels: 1, rate: RATE as u32, bytes: RATE as u32 * 2, align: 2, bits: 16, extra: 0 };
-            let mut h = 0;
-            let hdr = Header { data: std::ptr::null(), len: 0, recorded: 0, user: 0, flags: 0, loops: 0, next: std::ptr::null_mut(), reserved: 0 };
-            (unsafe { waveOutOpen(&mut h, u32::MAX, &f, 0, 0, 0) } == 0).then(|| Out { h, hdr: Box::new(hdr) })
-        }
-        fn stop(&mut self) {
-            unsafe {
-                waveOutReset(self.h);
-                if self.hdr.flags != 0 {
-                    waveOutUnprepareHeader(self.h, &mut *self.hdr, SIZE);
-                }
-            }
-            self.hdr.flags = 0;
-        }
-        /// wave는 멈추거나 닫을 때까지 살아 있어야 한다. hdr는 Box라서 주소가 바뀌지 않는다.
-        unsafe fn start(&mut self, wave: &[i16], repeat: bool) {
-            self.stop();
-            self.hdr.data = wave.as_ptr();
-            self.hdr.len = wave.len() as u32 * 2;
-            waveOutPrepareHeader(self.h, &mut *self.hdr, SIZE);
-            if repeat {
-                self.hdr.flags |= LOOP;
-                self.hdr.loops = u32::MAX;
-            }
-            waveOutWrite(self.h, &mut *self.hdr, SIZE);
-        }
-    }
-
-    impl Drop for Out {
-        fn drop(&mut self) {
-            self.stop();
-            unsafe { waveOutClose(self.h) };
-        }
+    /// 장치의 지금 모습. 소리가 정말 나갔는지는 게임의 상태가 아니라 여기에만 있다
+    #[derive(Default)]
+    pub struct Health {
+        pub on: AtomicBool,
+        /// 장치에 건넨 표본
+        pub sent: AtomicU64,
+        /// 제때 채우지 못해 끊긴 수
+        pub dry: AtomicU32,
+        /// 쓰던 장치가 사라진 수
+        pub lost: AtomicU32,
+        stop: AtomicBool,
     }
 
     pub struct Audio {
-        // 필드는 적힌 순서로 사라진다: 장치를 닫은 뒤에 파형을 버린다
-        voices: Vec<Out>,
-        band: Option<Out>,
-        waves: Vec<Vec<i16>>,
-        songs: Vec<Vec<i16>>,
-        next: usize,
-        now: Option<u16>,
+        mixer: Arc<Mutex<Mixer>>,
+        pub health: Arc<Health>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    fn lock(m: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 장치를 열고, 사라지면 `rest` 마다 다시 찾는다. 장치가 없는 동안에도 소리의 시간은 흐른다
+    fn serve<S: Sink>(mixer: &Mutex<Mixer>, health: &Health, open: impl Fn() -> Option<S>, rest: Duration) {
+        while !health.stop.load(Relaxed) {
+            let Some(mut to) = open() else {
+                std::thread::sleep(rest);
+                lock(mixer).skip((rest.as_micros() as i64 * crate::sound::RATE / 1_000_000) as usize);
+                continue;
+            };
+            health.on.store(true, Relaxed);
+            while !health.stop.load(Relaxed) {
+                let mut fill = |out: &mut [i16]| {
+                    lock(mixer).fill(out);
+                    health.sent.fetch_add(out.len() as u64, Relaxed);
+                };
+                match to.feed(&mut fill) {
+                    Some(dry) => drop(health.dry.fetch_add(dry as u32, Relaxed)),
+                    None => {
+                        health.lost.fetch_add(1, Relaxed);
+                        break;
+                    }
+                }
+            }
+            health.on.store(false, Relaxed);
+        }
     }
 
     impl Audio {
         pub fn new(sounds: &[SoundD], musics: &[MusicD]) -> Audio {
-            Audio {
-                voices: if sounds.is_empty() { vec![] } else { (0..6).filter_map(|_| Out::open()).collect() },
-                band: if musics.is_empty() { None } else { Out::open() },
-                waves: sounds.iter().map(synth::sound).collect(),
-                songs: musics.iter().map(synth::music).collect(),
-                next: 0,
-                now: None,
+            // 소리가 없는 게임은 장치를 열지 않는다
+            let silent = sounds.is_empty() && musics.is_empty();
+            Audio::to(Mixer::new(sounds, musics), (cfg!(windows) && !silent).then_some(speaker::Speaker::open), Duration::from_millis(250))
+        }
+
+        fn to<S: Sink + 'static>(mixer: Mixer, open: Option<impl Fn() -> Option<S> + Send + 'static>, rest: Duration) -> Audio {
+            let (mixer, health) = (Arc::new(Mutex::new(mixer)), Arc::new(Health::default()));
+            let thread = open.map(|open| {
+                let (m, h) = (mixer.clone(), health.clone());
+                std::thread::spawn(move || serve(&m, &h, open, rest))
+            });
+            Audio { mixer, health, thread }
+        }
+
+        /// 한 틱의 소리들. 무엇이 울리는지는 게임이 정하고 여기서는 옮기기만 한다
+        pub fn tick(&mut self, sounds: &[u16], music: Option<u16>, volume: [i64; 3]) {
+            if self.thread.is_some() {
+                lock(&self.mixer).tick(sounds, music, volume);
+            }
+        }
+    }
+
+    impl Drop for Audio {
+        fn drop(&mut self) {
+            self.health.stop.store(true, Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    mod speaker {
+        //! winmm: 윈도우에 늘 있는 것이라 딸려 오는 것이 없다. 작은 조각들을 돌려 가며 이어 붙인다.
+        use super::{Sink, BLOCK};
+        use crate::sound::RATE;
+
+        /// 돌려 쓰는 조각의 수. 소리는 이만큼 늦게 나온다 (BLOCK x COUNT = 46밀리초)
+        const COUNT: usize = 4;
+
+        #[repr(C)]
+        struct Format {
+            tag: u16,
+            channels: u16,
+            rate: u32,
+            bytes: u32,
+            align: u16,
+            bits: u16,
+            extra: u16,
+        }
+        #[repr(C)]
+        struct Header {
+            data: *const i16,
+            len: u32,
+            recorded: u32,
+            user: usize,
+            flags: u32,
+            loops: u32,
+            next: *mut Header,
+            reserved: usize,
+        }
+        #[link(name = "winmm")]
+        extern "system" {
+            fn waveOutOpen(h: *mut isize, id: u32, f: *const Format, cb: usize, inst: usize, flags: u32) -> u32;
+            fn waveOutPrepareHeader(h: isize, hdr: *mut Header, size: u32) -> u32;
+            fn waveOutUnprepareHeader(h: isize, hdr: *mut Header, size: u32) -> u32;
+            fn waveOutWrite(h: isize, hdr: *mut Header, size: u32) -> u32;
+            fn waveOutReset(h: isize) -> u32;
+            fn waveOutClose(h: isize) -> u32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateEventW(security: usize, manual: i32, on: i32, name: usize) -> isize;
+            fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+            fn CloseHandle(h: isize) -> i32;
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(h: isize, n: i32) -> i32;
+        }
+
+        const SIZE: u32 = std::mem::size_of::<Header>() as u32;
+        /// 장치가 조각을 다 썼다
+        const DONE: u32 = 1;
+        /// 조각이 이만큼(밀리초) 돌아오지 않으면 사라진 장치로 본다
+        const STUCK: u32 = 1000;
+
+        /// 조각과 표본의 주소는 장치가 붙들고 있으므로 옮기지 않는다
+        pub struct Speaker {
+            h: isize,
+            bell: isize,
+            parts: Box<[(Header, [i16; BLOCK]); COUNT]>,
+            next: usize,
+            started: bool,
+        }
+
+        impl Speaker {
+            /// 소리 장치가 없으면 None
+            pub fn open() -> Option<Speaker> {
+                let f = Format { tag: 1, channels: 1, rate: RATE as u32, bytes: RATE as u32 * 2, align: 2, bits: 16, extra: 0 };
+                let part = |_| (Header { data: std::ptr::null(), len: BLOCK as u32 * 2, recorded: 0, user: 0, flags: 0, loops: 0, next: std::ptr::null_mut(), reserved: 0 }, [0; BLOCK]);
+                let mut s = Speaker { h: 0, bell: unsafe { CreateEventW(0, 0, 0, 0) }, parts: Box::new(std::array::from_fn(part)), next: 0, started: false };
+                // 0x50000: 조각을 다 쓰면 종을 울린다
+                if s.bell == 0 || unsafe { waveOutOpen(&mut s.h, u32::MAX, &f, s.bell as usize, 0, 0x50000) } != 0 {
+                    s.h = 0;
+                    return None;
+                }
+                for (hdr, data) in s.parts.iter_mut() {
+                    hdr.data = data.as_ptr();
+                    if unsafe { waveOutPrepareHeader(s.h, hdr, SIZE) } != 0 {
+                        return None;
+                    }
+                    hdr.flags |= DONE;
+                }
+                unsafe { SetThreadPriority(GetCurrentThread(), 2) };
+                Some(s)
+            }
+            /// 장치가 다른 줄기에서 고쳐 쓰는 값이라 늘 새로 읽는다
+            fn free(&self, i: usize) -> bool {
+                unsafe { std::ptr::read_volatile(&self.parts[i].0.flags) & DONE != 0 }
             }
         }
 
-        pub fn play(&mut self, i: usize) {
-            if !self.voices.is_empty() {
-                self.next = (self.next + 1) % self.voices.len();
-                // waves는 Audio가 사는 동안 바뀌지 않는다
-                unsafe { self.voices[self.next].start(&self.waves[i], false) };
+        impl Sink for Speaker {
+            fn feed(&mut self, fill: &mut dyn FnMut(&mut [i16])) -> Option<bool> {
+                let dry = self.started && (0..COUNT).all(|i| self.free(i));
+                for _ in 0..COUNT {
+                    if !self.free(self.next) {
+                        break;
+                    }
+                    let (hdr, data) = &mut self.parts[self.next];
+                    fill(data);
+                    if unsafe { waveOutWrite(self.h, hdr, SIZE) } != 0 {
+                        return None;
+                    }
+                    self.next = (self.next + 1) % COUNT;
+                }
+                self.started = true;
+                let mut waited = 0;
+                while !self.free(self.next) {
+                    // 종은 여러 번 울려도 한 번으로 남을 수 있어 가끔 직접 본다
+                    unsafe { WaitForSingleObject(self.bell, 50) };
+                    waited += 50;
+                    if waited > STUCK {
+                        return None;
+                    }
+                }
+                Some(dry)
             }
         }
 
-        /// 배경 음악을 m으로. 이미 그것이면 그대로 둔다.
-        pub fn tune(&mut self, m: Option<u16>) {
-            if m == self.now {
-                return;
+        impl Drop for Speaker {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.h != 0 {
+                        waveOutReset(self.h);
+                        for (hdr, _) in self.parts.iter_mut() {
+                            waveOutUnprepareHeader(self.h, hdr, SIZE);
+                        }
+                        waveOutClose(self.h);
+                    }
+                    if self.bell != 0 {
+                        CloseHandle(self.bell);
+                    }
+                }
             }
-            self.now = m;
-            match (&mut self.band, m) {
-                (Some(b), Some(i)) => unsafe { b.start(&self.songs[i as usize], true) },
-                (Some(b), None) => b.stop(),
-                _ => {}
+        }
+    }
+
+    #[cfg(not(windows))]
+    mod speaker {
+        pub struct Speaker;
+        impl Speaker {
+            pub fn open() -> Option<Speaker> {
+                None
+            }
+        }
+        impl super::Sink for Speaker {
+            fn feed(&mut self, _: &mut dyn FnMut(&mut [i16])) -> Option<bool> {
+                None
             }
         }
     }
@@ -498,53 +472,75 @@ mod audio {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::ir::{Beat, Voice};
+        use crate::ir::{Beat, Shape, Voice};
+        use std::time::Instant;
 
-        #[link(name = "winmm")]
-        extern "system" {
-            fn waveOutGetPosition(h: isize, t: *mut [u32; 3], size: u32) -> u32;
-        }
-
-        /// 음량 0인 음악을 실제 장치에 걸어, 한 바퀴가 끝난 뒤에도 이어지는지 본다
-        #[test]
-        fn music_keeps_looping_on_the_real_device() {
-            // 16분음표 넷: 0.2초
-            let song = |n| MusicD { name: "m".into(), tempo: 300, volume: 0, voices: vec![(Voice::Square, vec![Beat::Note(n); 4])] };
-            let mut a = Audio::new(&[], &[song(60), song(64)]);
-            if a.band.is_none() {
-                return; // 소리 장치가 없는 컴퓨터
+        /// 받은 표본을 적고, 정한 만큼 받으면 고장 난다
+        struct Fake(Arc<Mutex<Vec<i16>>>, usize);
+        impl Sink for Fake {
+            fn feed(&mut self, fill: &mut dyn FnMut(&mut [i16])) -> Option<bool> {
+                self.1 = self.1.checked_sub(1)?;
+                let mut b = [0; BLOCK];
+                fill(&mut b);
+                self.0.lock().unwrap().extend(b);
+                std::thread::sleep(Duration::from_micros(200));
+                Some(false)
             }
-            let played = |a: &Audio| {
-                let mut t = [2u32, 0, 0]; // TIME_SAMPLES
-                assert_eq!(unsafe { waveOutGetPosition(a.band.as_ref().unwrap().h, &mut t, 12) }, 0);
-                (t[0], t[1])
-            };
-            let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-            a.tune(Some(0));
-            wait(900);
-            a.tune(Some(0)); // 같은 음악이면 처음부터 다시 틀지 않는다
-            let (kind, n) = played(&a);
-            let one = a.songs[0].len() as u32;
-            assert!(kind == 2 && n > 2 * one, "{n} / {one}");
-            a.tune(Some(1));
-            wait(100);
-            assert!(played(&a).1 < n);
-            a.tune(None);
-            assert_eq!(played(&a).1, 0);
         }
-    }
-}
+        fn mixer() -> Mixer {
+            let song = MusicD { name: "m".into(), tempo: 300, volume: 50, voices: vec![(Voice::Square, vec![Beat::Note(60); 4])] };
+            Mixer::new(&[SoundD { name: "s".into(), shape: Shape::PLAIN }], &[song])
+        }
+        fn wait(what: &str, f: impl Fn() -> bool) {
+            let t = Instant::now();
+            while !f() {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
 
-#[cfg(not(windows))]
-mod audio {
-    use crate::ir::{MusicD, SoundD};
-    pub struct Audio;
-    impl Audio {
-        pub fn new(_: &[SoundD], _: &[MusicD]) -> Audio {
-            Audio
+        /// 처음에는 장치가 없고, 생겼다가, 도중에 고장 나고, 다시 생긴다. 게임은 아무것도 모른다
+        #[test]
+        fn devices_may_be_missing_break_and_come_back() {
+            let heard = Arc::new(Mutex::new(vec![]));
+            let tries = Arc::new(AtomicU32::new(0));
+            // 고장 난 장치는 시험이 다 본 뒤에 돌아온다. 저절로 돌아오면 바쁜 컴퓨터에서 보기 전에 돌아온다
+            let back = Arc::new(AtomicBool::new(false));
+            let (h, t, b) = (heard.clone(), tries.clone(), back.clone());
+            let open = move || match t.fetch_add(1, Relaxed) {
+                0..=2 => None,
+                3 => Some(Fake(h.clone(), 40)),
+                _ => b.load(Relaxed).then(|| Fake(h.clone(), usize::MAX)),
+            };
+            let mut a = Audio::to(mixer(), Some(open), Duration::from_millis(5));
+            a.tick(&[0], Some(0), [100; 3]);
+            wait("고장", || a.health.lost.load(Relaxed) == 1);
+            assert!(heard.lock().unwrap().len() == 40 * BLOCK && heard.lock().unwrap().iter().any(|x| *x != 0));
+            for _ in 0..50 {
+                a.tick(&[0], Some(0), [100; 3]);
+            }
+            wait("꺼짐", || !a.health.on.load(Relaxed));
+            back.store(true, Relaxed);
+            wait("돌아옴", || a.health.sent.load(Relaxed) > 60 * BLOCK as u64);
+            // 돌아온 뒤에도 음악이 이어진다
+            assert!(a.health.on.load(Relaxed) && heard.lock().unwrap()[41 * BLOCK..].iter().any(|x| *x != 0));
+            let t = Instant::now();
+            drop(a);
+            assert!(t.elapsed() < Duration::from_secs(5));
         }
-        pub fn play(&mut self, _: usize) {}
-        pub fn tune(&mut self, _: Option<u16>) {}
+
+        /// 장치가 끝내 없어도 아무 일이 없고, 소리가 쌓이지도 않는다
+        #[test]
+        fn games_run_without_any_device() {
+            let mut a = Audio::to(mixer(), Some(|| None::<Fake>), Duration::from_millis(1));
+            for _ in 0..200 {
+                a.tick(&[0, 0], Some(0), [100, 50, 50]);
+            }
+            wait("소리의 시간", || lock(&a.mixer).busy() == 0);
+            assert!(!a.health.on.load(Relaxed) && a.health.sent.load(Relaxed) == 0);
+            // 소리가 없는 게임은 장치도 줄기도 만들지 않는다
+            assert!(Audio::new(&[], &[]).thread.is_none());
+        }
     }
 }
 

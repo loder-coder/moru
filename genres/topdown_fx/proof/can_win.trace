@@ -1,0 +1,2 @@
+seed 2
+A*9, Down*24, _*8, Down*40, Up*45, _*42, Right*24, Down+A*36, _*1, A*11, Right*31, Left+A*22, Down*2, _*27, Right+A*1, Right+Down*11, _*13, Up+A*42, Up+Down*1, _*2, Down*7, Up*13, Left+Down*28, Right+A*1

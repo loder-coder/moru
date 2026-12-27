@@ -8,7 +8,7 @@
 - `to` 는 언제나 끝 값을 **포함**한다. `int[0 to 3]`, `for i in 0 to 9`, `rand(1 to 6)`.
 - 이름은 종류를 막론하고 전체에서 하나뿐이다. 가리기(shadowing)는 오류다. 지역 이름(매개변수, let, var, 도는 변수)은 그 안에서만 살므로 다른 fn이나 system에서 또 써도 되지만, 전역 이름과 같을 수는 없다.
 - 예약어는 이름으로 쓸 수 없다: 선언과 문장에 나오는 낱말 전부, 특히 `to in any old when play music save start draw tick data map` 과 그리기 명령.
-- 새 낱말 `tiles camera anim sorted depth layer flash blink restart solid` 는 예약어가 아니다. 제자리에서만 뜻을 갖는다.
+- 새 낱말 `tiles camera anim mixer sorted depth layer flash blink blend restart solid join with bounded seed` 는 예약어가 아니다. 제자리에서만 뜻을 갖는다.
 - 재귀, while, 전역 부작용, null, 예외, 부동소수점, 암묵적 형변환이 없다. 모든 틱은 반드시 끝난다.
 - 세미콜론과 줄바꿈은 의미가 없다. 주석은 `//`.
 
@@ -16,7 +16,7 @@
 
 | 위치 | 넣는 것 |
 |---|---|
-| `src/*.moru` | game const enum state save pool array data map tiles camera anim palette sprite sound music fn action system start draw tick |
+| `src/*.moru` | game const enum state save pool array data map tiles camera anim palette sprite sound music mixer fn action system start draw tick |
 | `spec/*.moru` | intent rule goal scenario |
 | `art/*.png` | 그림 파일 (없어도 됨) |
 
@@ -45,7 +45,8 @@ map level { "#####" "#.o.#" "#####" }    // 바뀌지 않는 글자 격자. leve
 
 palette { a: #ff8800 }                   // 스프라이트용 소문자 색 추가
 sprite ship { "..W.." ".WSW." "WWWWW" }  // 글자 하나가 픽셀 하나, . 은 투명
-sound hit { freq: 300, slide: -200, ms: 150, volume: 40, noise: 50 }
+sound hit { preset: Hit }                // 준비된 효과음 열 가지. 아래 [소리]
+sound zap { freq: 300, slide: -200, ms: 150, volume: 40, noise: 50 }
 music theme {                            // 되풀이되는 배경 음악. 칸 하나가 16분음표
   tempo: 110
   volume: 25
@@ -55,7 +56,7 @@ music theme {                            // 되풀이되는 배경 음악. 칸 �
 }
 ```
 
-`sprite boss = "boss.png"` 는 `art/boss.png` 를 그대로 쓴다. `sprite walk = "hero.png" cut (16, 0, 16, 16)` 은 그 그림에서 (x, y, 폭, 높이)만 잘라 쓴다. 반투명은 없다: 반보다 옅은 점은 투명, 나머지는 불투명이 된다.
+`sprite boss = "boss.png"` 는 `art/boss.png` 를 그대로 쓴다. `sprite walk = "hero.png" cut (16, 0, 16, 16)` 은 그 그림에서 (x, y, 폭, 높이)만 잘라 쓴다. 점마다의 투명도도 그대로 쓴다: 비치는 그림자, 빛무리, 연기는 PNG에 그려 넣거나 `blend` 로 그린다([섞기](#섞기-비치는-것과-빛)).
 
 이미지 생성기의 "도트 느낌" 그림은 그대로 쓰지 말고 정리해서 넣는다: `moru art raw/hero.png -o hero --size 16x16 --colors 12 --source "어디서" --license "무엇"`. 격자를 찾아 진짜 도트로 줄이고 배경을 지워 `art/hero.png` 로 만들며, 출처를 `art/assets.json` 에 적는다. 칸을 잘못 찾으면 `--cell 32`(원본에서 도트 하나의 크기), 정한 색만 쓰려면 `--palette "#1a1528,#f3c7a1"`, 배경은 `--key none` 또는 `--key "#00ff00"`. `moru art` 만 치면 `art/` 전체를 검사한다.
 
@@ -151,7 +152,7 @@ draw {
 
 ### 그리기 (draw 안에서만, 상태를 못 바꾼다)
 
-`background(색)` `rect(x,y,w,h,색)` `frame(x,y,w,h,색)` `circle(x,y,r,색)` `line(x1,y1,x2,y2,색)` `image(스프라이트,x,y)` `image(스프라이트,x,y,좌우반전)` `text(x,y,색,"점수 {score}")` `text(x,y,색,"..",크기)` `centered(y,색,"..",크기)`. 글자 높이는 약 12픽셀, 한글 폭은 12픽셀. 뒤에 그린 것이 위에 온다. 타일, 카메라, 앞뒤 정렬, 애니메이션은 바로 아래에 있다.
+`background(색)` `rect(x,y,w,h,색)` `frame(x,y,w,h,색)` `circle(x,y,r,색)` `line(x1,y1,x2,y2,색)` `image(스프라이트,x,y)` `image(스프라이트,x,y,좌우반전)` `text(x,y,색,"점수 {score}")` `text(x,y,색,"..",크기)` `centered(y,색,"..",크기)`. 글자 높이는 약 12픽셀, 한글 폭은 12픽셀. 뒤에 그린 것이 위에 온다. 타일, 카메라, 앞뒤 정렬, 애니메이션, 비치는 것은 바로 아래에 있다.
 
 ## 보이는 것: 타일, 카메라, 정렬, 애니메이션
 
@@ -225,6 +226,9 @@ draw {
 |---|---|
 | `tiles 이름 = 맵 size 16 { 글자 = 그림 }` | `size (w, h)` 도 된다. 그림은 스프라이트나 색, `solid` 만 적어도 된다. 칸보다 큰 그림은 칸의 아래 가운데에 맞춘다 |
 | `tiles 이름 = 배열 wide 10 size 8 { 1 = red }` | array 나 data 를 한 줄 10칸으로 본다. 게임이 배열을 바꾸면 화면도 바뀐다 |
+| `글자 = 애니메이션.클립` | 움직이는 타일(물, 횃불). 그 클립의 칸은 어디에 있든 같은 장을 보인다. 되감아도 같은 틱이면 같은 장이고, `when` 으로 멈춘다. `once` 인 클립은 안 된다 |
+| `글자 = join [홀로, 세로, 가로, 가득]` | 이어지는 지형(벽, 물, 길). 엔진이 이웃을 보고 그림을 고른다. 아래 [이어지는 타일] |
+| `글자 = [a, b, c] seed 7` | 칸마다 셋 가운데 하나를 흩뿌린다. 씨앗과 자리로만 정해져서 언제나 같다 |
 | `tiles 이름 = 맵 right (16, 8) down (-16, 8) { .. }` | 마름모(쿼터뷰): 맵에서 오른쪽, 아래로 한 칸 갈 때의 화면 거리. 이때는 색과 `solid` 를 못 쓴다. 부딪힘은 맵의 글자로 판단한다 |
 | `camera 이름 { follow: (x, y) .. }` | 아래 표 |
 | `anim 이름 { 클립 = .. }` | 그림 하나, `[a, b]`, `flip 앞의클립`, `"hero.png" cut (x, y, w, h) frames 4`(가로로 이어진 네 장). 뒤에 `every 8` 또는 `every [4, 2, 6]`, `once`. 한 anim 의 그림은 크기가 모두 같다 |
@@ -246,6 +250,99 @@ draw {
 - 재생에서 읽는 것: `look.frame`(0부터), `look.fresh`(이번 틱에 다음 장이 됨), `look.looped`(처음으로 돌아옴), `look.ended`(이번 틱에 끝남), `look.done`(끝난 채로 있음). 칼이 나가는 장에 한 번만 때리려면 `if look == hero.slash and look.fresh and look.frame == 2`. 장을 건너뛰는 일은 없다. 클립을 바꾼 틱의 첫 장은 `fresh` 가 아니다.
 - `restart look` 은 같은 클립을 처음부터, `look.speed = 50` 은 절반의 빠르기(0~400).
 - anim 이 아닌 것의 반짝임은 draw 에서 `flash #white when f.hurt > 0 { image(slime, f.x, f.y) }`.
+
+### 이어지는 타일 (join)
+
+이웃을 직접 세지 않는다. 그림만 주면 칸마다 이웃을 보고 고르고, 배열이 바뀌면 화면도 저절로 바뀐다.
+
+| 그림의 수 | 뜻 |
+|---|---|
+| 4 | `[홀로, 세로, 가로, 가득]`. 엔진이 칸을 네 귀퉁이로 잘라, 이어진 쪽에 맞는 그림의 귀퉁이를 붙인다. `홀로` 는 사방이 끝난 섬, `세로` 는 위아래로 이어져 왼쪽과 오른쪽 끝만 보이는 것, `가로` 는 그 반대, `가득` 은 끝이 없는 것 |
+| 5 | 위의 넷 + `안쪽 모서리`. 옆은 둘 다 이어졌는데 대각선이 끊긴 귀퉁이에 쓴다. 모양이 모두 47가지 나온다. **보통 이것을 쓴다** |
+| 16 | 직접 그린 열여섯 장. 차례는 이어진 쪽을 더한 수: 북 1, 동 2, 남 4, 서 8 |
+
+- 그림들은 크기가 모두 같다. 그림 대신 클립을 적으면(`join [water.alone, water.tall, ..]`) 이어지면서 움직인다. 클립들은 장 수와 빠르기가 같아야 한다.
+- `with 'D'`, `with ['D', '+']`: 다른 글자와도 이어진다(벽과 문). 뒤에 `bounded` 를 적으면 맵의 끝에서 이어지지 않는다(안 적으면 맵 밖으로도 이어진 것으로 본다). 차례는 `join [..] with 'D' bounded solid`.
+- 풀, 물, 절벽, 길을 층으로 겹치려면 같은 맵에서 `tiles` 를 여럿 만들어 차례로 그린다. 위층 그림의 가장자리를 투명하게 두면 아래층이 보인다.
+
+### 섞기: 비치는 것과 빛
+
+`blend Alpha 40 { .. }` 안의 것은 40%의 진하기로, `blend Additive { .. }` 안의 것은 빛처럼 더해져 밝아진다. `blend Additive 60 { .. }` 처럼 세기를 줄 수 있고 안 적으면 100이다. 세기는 0~100의 식이며, 벗어날 수 있으면 검수가 거절한다. 겹쳐 쓰면 세기는 곱해지고 방식은 안쪽을 따른다. 그림자는 `blend Alpha 40 { circle(..) }`, 빛과 폭발은 `Additive`, 화면 어둡게 하기는 `blend Alpha 60 { rect(0, 0, 320, 240, #black) }`. 비치는 것이 여럿이면 그린 차례대로 섞인다. 보이는 것일 뿐이라 상태와 규칙에는 영향이 없다.
+
+## 소리
+
+`sound 이름 { preset: Coin }` 이면 된다. 소리 하나가 하는 일에 맞는 것을 고르고, 다르게 하고 싶은 값만 덧붙인다: `sound ruby { preset: Coin, freq: 1300, volume: 40 }`.
+
+`Pickup` 줍기 · `Coin` 동전(두 음) · `Jump` 뛰기 · `Hit` 맞음 · `Explosion` 폭발 · `Laser` 쏘기 · `Powerup` 강해짐, 이김 · `Death` 죽음 · `Confirm` 고름 · `Cancel` 취소
+
+| 값 | 범위 | 뜻 |
+|---|---|---|
+| `freq` `slide` | 20~8000, -8000~8000 | 시작하는 높이(Hz), 끝날 때까지 바뀌는 만큼 |
+| `ms` `attack` `sustain` | 5~3000, 0~3000 | 길이, 커지는 동안, 다 커진 채로 있는 동안. 나머지는 줄어든다. preset 의 `ms` 만 바꾸면 나머지 때도 같은 비율로 바뀐다 |
+| `volume` `noise` | 0~100 | 크기, 섞이는 잡음 |
+| `wave` `duty` | `Square Triangle Saw Sine`, 5~95 | 파형, 네모파의 폭(%) |
+| `jump` `jump_at` | -8000~8000, 0~3000 | `jump_at` 밀리초에 이만큼 높이가 뛴다(동전의 두 번째 음) |
+| `vibrato` `vibrato_rate` | 0~2000, 1~50 | 떨리는 폭(Hz), 1초에 떨리는 수 |
+| `low_pass` `high_pass` | 0~20000 | 이보다 높은 / 낮은 소리를 깎는다. 0이면 안 깎는다 |
+| `priority` | 0~9 (5) | 자리가 모자랄 때 남는 차례 |
+
+- 효과음은 여덟까지 함께 울리고, 같은 소리는 셋까지다. 모자라면 덜 중요한 것(`priority`), 그다음 오래된 것이 자리를 내준다. 더 중요한 것만 울리고 있으면 새 소리가 나지 않는다. 총알처럼 잦은 소리는 `priority` 를 낮추고, 놓치면 안 되는 소리(죽음, 이김)는 높인다.
+- `mixer { master: 식  music: 식  sfx: 식 }`: 음량(0~100). 적지 않은 것은 100. 상태로 적으면 게임이 음량을 정한다. 음악은 `master x music`, 효과음은 `master x sfx`. 바꿔도 음악은 처음부터 다시 나오지 않는다. 효과음과 음악의 `volume` 은 만든 이가 정한 소리끼리의 크기이고, `mixer` 는 게임 중에 바뀌는 크기다.
+- `play` 와 `mixer` 는 규칙이나 상태를 바꾸지 못한다. 소리 장치가 없어도 게임은 똑같이 돈다.
+- 만든 소리는 `moru sound` 로 wav 파일로 뽑아 사람에게 들려준다. **AI는 듣지 못한다**: 길이, 크기, 높이, 언제 울렸는지는 도구가 재지만 듣기 좋은지는 사람이 정한다.
+
+아래는 이어지는 연못, 움직이는 물, 그림자, 빛, 소리, 음량이 모두 있는 하나의 게임이다.
+
+```moru 소리와 빛
+game "연못" { screen 96 64 }
+map yard { "~~~~~~" "~....~" "~....~" "~~...~" }
+sprite lone { ".BB." "BSSB" "BSSB" ".BB." }
+sprite tall { "BSSB" "BSSB" "BSSB" "BSSB" }
+sprite wide { "BBBB" "SSSS" "SSSS" "BBBB" }
+sprite full { "SSSS" "SSSS" "SSSS" "SSSS" }
+sprite nook { "BSSB" "SSSS" "SSSS" "BSSB" }
+sprite grass0 { "GGGG" "GGGG" "GGGG" "GGGG" }
+sprite grass1 { "GGGG" "GLGG" "GGGG" "GGGG" }
+sprite torch0 { ".O.." ".Y.." ".U.." ".U.." }
+sprite torch1 { "..O." ".Y.." ".U.." ".U.." }
+sprite gem { ".C." "CWC" ".C." }
+anim fire { burn = [torch0, torch1] every 10 }
+
+tiles pond = yard size 16 {
+  '~' = join [lone, tall, wide, full, nook] solid      // 이웃을 보고 저절로 이어진다
+  '.' = [grass0, grass0, grass1] seed 5                // 흩뿌린 풀. 언제나 같은 자리
+}
+
+state { x: int[16 to 72] = 30  taken: bool = false  glow: int[0 to 60] = 0  loud: int[0 to 5] = 3  torch: fire = fire.burn }
+sound pick { preset: Coin }
+sound step { preset: Hit, volume: 15, ms: 60, priority: 1 }
+music calm { tempo: 90, volume: 30  triangle: "C3 - E3 - | G3 - E3 -" }
+mixer { music: loud * 20 }                             // 위아래 키로 음악만 줄이고 키운다
+
+start { play calm }
+system walk writes x, taken, glow {
+  if held(Key.Right) and x < 72 { x += 1 }
+  if held(Key.Left) and x > 16 { x -= 1 }
+  if pressed(Key.Left) or pressed(Key.Right) { play step }
+  glow = max(glow - 1, 0)
+  if x >= 60 and not taken { taken = true  glow = 60  play pick }
+}
+system volume writes loud {
+  if pressed(Key.Up) { loud = min(loud + 1, 5) }
+  if pressed(Key.Down) { loud = max(loud - 1, 0) }
+}
+tick { walk volume }
+
+draw {
+  tiles(pond)
+  image(torch, 20, 20)
+  blend Additive 35 { circle(22, 22, 9, #orange) }     // 횃불의 빛
+  if not taken { image(gem, 62, 34) }
+  blend Alpha 40 { circle(x + 2, 40, 3, #black) }      // 그림자
+  rect(x, 32, 4, 8, #red)
+  blend Additive glow { circle(62, 34, 12, #yellow) }  // 사그라지는 빛
+}
+```
 
 ## 명세
 

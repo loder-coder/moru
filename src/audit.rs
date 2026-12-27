@@ -140,9 +140,9 @@ impl Mutator {
     }
 
     fn program(&mut self, p: &mut Program) {
-        // 엔진이 만든 것은 게임의 흠이 아니다. start 의 끝에는 카메라마다 자리를 잡는 문장이 하나씩 붙어 있다
+        // 엔진이 만든 것은 게임의 흠이 아니다. start 의 끝에는 카메라마다 자리를 잡는 문장이, 그 뒤에 음량을 정하는 문장이 붙어 있다
         let mut own = std::mem::take(&mut p.start.stmts);
-        let settle = own.split_off(own.len() - p.cameras.len());
+        let settle = own.split_off(own.len() - p.cameras.len() - p.mixer.is_some() as usize);
         self.block(&mut own);
         own.extend(settle);
         p.start.stmts = own;

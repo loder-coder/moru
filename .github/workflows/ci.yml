@@ -45,7 +45,9 @@ jobs:
         include:
           - { name: 언어와 검증기, suite: --lib }
           - { name: 장르, suite: --test genres }
-          - { name: 카메라·타일·정렬·애니메이션, suite: --test render }
+          - { name: 카메라·정렬·애니메이션·섞기, suite: --test render }
+          - { name: 움직이는 타일·이어지는 지형, suite: --test tiles }
+          - { name: 소리 합성·믹서·음량, suite: --test sound }
           - { name: MCP, suite: --test mcp }
           - { name: 파일 보안, suite: --test security }
     steps:
@@ -58,6 +60,19 @@ jobs:
           reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1
           "MORU_NEED_SYMLINK=1" >> $env:GITHUB_ENV
       - run: cargo test --release --locked ${{ matrix.suite }}
+
+  device:
+    # 진짜 소리 장치에 내보내는 시험. GitHub 의 기계에는 장치가 없을 수 있어 따로 둔다.
+    # 결과는 실행 요약에 통과, 생략, 실패 가운데 하나로 남는다. 생략은 통과가 아니다.
+    # 장치가 없을 때의 동작(게임과 검증이 그대로 도는가)은 위의 --lib 와 --test sound 가 언제나 확인한다
+    name: 소리 장치
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $env:RUST --profile minimal
+      - run: rustup default $env:RUST
+      - run: cargo test --release --locked --test device
 
   clients:
     # 우리가 만들지 않은 클라이언트: 공식 SDK 둘과 공식 스키마
@@ -88,7 +103,7 @@ jobs:
   passed:
     # 저장소 설정에서 꼭 통과해야 하는 확인으로 이것 하나만 고르면 된다
     if: always()
-    needs: [lint, test, clients]
+    needs: [lint, test, device, clients]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

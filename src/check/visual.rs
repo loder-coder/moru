@@ -118,6 +118,35 @@ impl Ck<'_> {
         self.within(cx, s, vals, body, loc)
     }
 
+    /// 이미 그린 것과 섞는 묶음
+    pub(super) fn blend(&mut self, cx: &mut Cx, mode: Blend, strength: &[Ex], body: &[Stm], loc: Loc) -> Option<St> {
+        self.may_open(cx, "blend", loc);
+        let mut out = vec![];
+        let mut v = num(100, loc);
+        if let Some(x) = strength.first() {
+            v = self.want(cx, x, Kind::Int, "세기");
+            match v.k {
+                K::Lit(n) if !(0..=100).contains(&n) => drop(self.err("E013", x.loc, "blend 의 세기는 0~100")),
+                K::Lit(_) => {}
+                // 범위가 있는 이름에 담으면 0~100 인지를 증명한다
+                _ => {
+                    let ty = Some(Ty { kind: Kind::Int, lo: 0, hi: 100 });
+                    cx.locals.push(Local { name: "blend 의 세기".into(), ty, pool: None });
+                    cx.mutable.push(false);
+                    let slot = cx.locals.len() - 1;
+                    out.push(St { k: S::Let(slot, ty, v), loc: x.loc });
+                    v = E { k: K::Local(slot), kind: Kind::Int, loc: x.loc };
+                }
+            }
+        }
+        let group = self.within(cx, Scope::Blend(mode), vec![v], body, loc)?;
+        if out.is_empty() {
+            return Some(group);
+        }
+        out.push(group);
+        Some(Self::made(out, loc))
+    }
+
     // ── 카메라 ──
 
     pub(super) fn camera(&mut self, c: &CameraX, loc: Loc) {
@@ -389,20 +418,44 @@ impl Ck<'_> {
             return;
         }
         let mut kinds: Vec<TileD> = vec![];
-        for (keys, pics, solid) in &t.kinds {
-            let pics: Vec<Pic> = pics.iter().filter_map(|(x, l)| self.pic(x, *l, square)).collect();
-            for k in keys {
-                let mut cx = Cx::new(Mode::Pure);
-                let e = self.want(&mut cx, k, kind, "칸의 값");
-                let K::Lit(id) = e.k else {
-                    self.err("E012", k.loc, "칸은 글자나 상수로 적는다").hint = "'#' 처럼 맵의 글자, 또는 배열에 든 값".into();
-                    continue;
-                };
-                if kinds.iter().any(|x| x.id == id) {
-                    self.err("E011", k.loc, "같은 칸이 두 번 나옴").hint = "한 칸에 그림을 겹치려면 tiles 를 하나 더 만든다".into();
+        // 바뀌지 않는 격자면 칸들. 이어지는 지형에서 쓰이는 모양만 만든다
+        let fixed: Option<Vec<i64>> = match grid {
+            Grid::Map(m) => Some(self.p.maps[m].cells.clone()),
+            Grid::Array(a) if self.p.arrays[a].konst => Some(self.p.arrays[a].init.clone()),
+            Grid::Array(_) => None,
+        };
+        for x in &t.kinds {
+            let looks: Vec<(Look, Loc)> = x.pics.iter().filter_map(|(p, l)| Some((self.look(p, *l, square)?, *l))).collect();
+            let ids = self.cells(&x.keys, kind);
+            for (id, l) in &ids {
+                if kinds.iter().any(|k| k.id == *id) || ids.iter().filter(|k| k.0 == *id).count() > 1 {
+                    self.err("E011", *l, "같은 칸이 두 번 나옴").hint = "한 칸에 그림을 겹치려면 tiles 를 하나 더 만든다".into();
+                    break;
                 }
-                kinds.push(TileD { id, pics: pics.clone(), solid: *solid });
             }
+            let (pics, pick) = match &x.pick {
+                PickX::Around => (looks.iter().filter_map(|(k, l)| self.shown(k, *l)).collect(), Pick::Around),
+                PickX::Seed(e) => (looks.iter().filter_map(|(k, l)| self.shown(k, *l)).collect(), Pick::Seed(self.konst(e))),
+                PickX::Join(with, bounded) => {
+                    let with: Vec<i64> = ids.iter().copied().chain(self.cells(with, kind)).map(|k| k.0).collect();
+                    let name = match (&x.keys[0].k, ids.first()) {
+                        (_, Some((id, _))) if matches!(grid, Grid::Map(_)) => char::from_u32(*id as u32).unwrap_or('?').to_string(),
+                        (X::Name(n), _) => n.clone(),
+                        (_, id) => id.map_or(0, |k| k.0).to_string(),
+                    };
+                    let join = Join { with, bounded: *bounded, corners: false, table: vec![], of: x.pics.iter().map(|p| p.0.to_string()).collect() };
+                    let own: Vec<i64> = ids.iter().map(|k| k.0).collect();
+                    let j = Joining { name: format!("{}.{name}", t.name), size: (w, h), right, down, own, fixed: fixed.as_deref() };
+                    if looks.len() < x.pics.len() {
+                        continue; // 모르는 그림은 이미 알렸다
+                    }
+                    match self.join(join, &looks, j, x.loc) {
+                        Some(v) => v,
+                        None => continue,
+                    }
+                }
+            };
+            kinds.extend(ids.iter().map(|(id, _)| TileD { id: *id, pics: pics.clone(), pick: pick.clone(), solid: x.solid }));
         }
         let ids = || kinds.iter().map(|k| k.id);
         if ids().max().zip(ids().min()).is_some_and(|(a, b)| a - b >= 65536 && matches!(grid, Grid::Array(_))) {
@@ -414,12 +467,175 @@ impl Ck<'_> {
         self.p.layers.push(LayerD { name: t.name.clone(), grid, w, h, right, down, kinds, text: t.text.clone() });
     }
 
-    fn pic(&mut self, x: &PicX, loc: Loc, square: bool) -> Option<Pic> {
+    /// 칸의 값들
+    fn cells(&mut self, keys: &[Ex], kind: Kind) -> Vec<(i64, Loc)> {
+        let mut v = vec![];
+        for k in keys {
+            let mut cx = Cx::new(Mode::Pure);
+            match self.want(&mut cx, k, kind, "칸의 값").k {
+                K::Lit(id) => v.push((id, k.loc)),
+                _ => self.err("E012", k.loc, "칸은 글자나 상수로 적는다").hint = "'#' 처럼 맵의 글자, 또는 배열에 든 값".into(),
+            }
+        }
+        v
+    }
+
+    /// 칸에 그릴 것으로. 클립이면 도는 재생을 하나 만들고, 이미 있으면 나누어 쓴다
+    fn shown(&mut self, k: &Look, loc: Loc) -> Option<Pic> {
+        Some(match k {
+            Look::Sprite(i) => Pic::Sprite(*i),
+            Look::Color(c) => Pic::Color(*c),
+            Look::Clip(a, c) => {
+                let (state, pics) = (self.current(*a, *c, loc)?, self.frames(*a, *c));
+                let name = self.p.states[state].name.clone();
+                let at = self.p.flows.iter().position(|f| f.name == name).unwrap_or_else(|| {
+                    self.p.flows.push(Flow { name, state, pics });
+                    self.p.flows.len() - 1
+                });
+                Pic::Flow(at)
+            }
+        })
+    }
+
+    /// 클립의 장마다 그림 * 2 + 뒤집기
+    fn frames(&self, a: usize, clip: usize) -> Vec<i64> {
+        let d = &self.p.anims[a];
+        let n = self.p.arrays[d.last].init[clip] as usize + 1;
+        self.p.arrays[d.pic].init[clip * d.frames as usize..][..n].to_vec()
+    }
+
+    /// 타일의 클립이 도는 자리. 게임의 상태와 똑같이 틱마다 한 번 움직이고, 되감으면 함께 되감긴다
+    fn current(&mut self, a: usize, clip: usize, loc: Loc) -> Option<usize> {
+        let d = self.p.anims[a].clone();
+        let name = format!("{}.{}", d.name, self.p.enums[d.of].variants.get(clip)?);
+        if self.p.arrays[d.once].init[clip] == 1 {
+            self.err("E015", loc, format!("한 번만 도는 클립 `{name}` 은(는) 타일에 쓸 수 없음")).hint =
+                "타일은 모두 함께 계속 돈다. once 가 없는 클립을 쓴다. 한 번만 터지는 것은 pool 의 필드에 anim 을 두고 image 로 그린다".into();
+            return None;
+        }
+        if let Some(i) = self.p.states.iter().position(|s| s.name == name) {
+            return Some(i);
+        }
+        let ty = Ty { kind: Kind::Enum(d.of), lo: clip as i64, hi: clip as i64 };
+        let parts = self.parts(&name, ty.kind);
+        self.p.states.push(StateD { name, ty, init: clip as i64, saved: false });
+        let at = self.p.states.len() - 1;
+        self.p.states.extend(parts.into_iter().map(|(name, ty)| StateD { ty, init: fresh(&name), name, saved: false }));
+        Some(at)
+    }
+
+    /// 이웃과 이어지는 지형의 그림들
+    fn join(&mut self, mut j: Join, looks: &[(Look, Loc)], of: Joining, loc: Loc) -> Option<(Vec<Pic>, Pick)> {
+        const HOW: &str = "join [혼자, 세로, 가로, 가운데] 는 네 변을 보고, 끝에 안쪽 모서리를 더한 다섯은 모서리까지 본다. 열여섯이면 북 1 + 동 2 + 남 4 + 서 8 번째 그림을 그대로 쓴다";
+        if ![4, 5, 16].contains(&looks.len()) {
+            self.err("E015", loc, format!("join 에는 그림이 4, 5, 16장 가운데 하나로 필요한데 {}장", looks.len())).hint = HOW.into();
+            return None;
+        }
+        // 장마다 그림들. 스프라이트는 언제나 같은 장이다
+        let mut clock: Option<(usize, usize)> = None;
+        let mut every: Option<Vec<i64>> = None;
+        let mut films: Vec<Vec<i64>> = vec![];
+        let mut size: Option<(i64, i64)> = None;
+        for (k, l) in looks {
+            let v = match k {
+                Look::Sprite(i) => vec![*i as i64 * 2],
+                Look::Color(_) => {
+                    self.err("E015", *l, "join 에는 색을 쓸 수 없음").hint = HOW.into();
+                    return None;
+                }
+                Look::Clip(a, c) => {
+                    let (d, v) = (self.p.anims[*a].clone(), self.frames(*a, *c));
+                    let lens = self.p.arrays[d.len].init[c * d.frames as usize..][..v.len()].to_vec();
+                    if clock.get_or_insert((*a, *c)).0 != *a || *every.get_or_insert(lens.clone()) != lens {
+                        self.err("E015", *l, "join 의 클립들은 한 anim 의 것이고 장의 수와 머무는 틱이 같아야 함").hint = "이웃한 칸이 언제나 같은 장을 보여야 이음매가 맞는다".into();
+                        return None;
+                    }
+                    v
+                }
+            };
+            for n in &v {
+                let s = &self.p.sprites[*n as usize / 2];
+                let (now, name) = ((s.w, s.h), s.name.clone());
+                let want = *size.get_or_insert(now);
+                if now != want {
+                    self.err("E013", *l, format!("그림의 크기가 다름: `{name}` 은(는) {}x{}, 첫 그림은 {}x{}", now.0, now.1, want.0, want.1)).hint =
+                        "join 의 그림은 모두 크기가 같아야 이음매가 맞는다".into();
+                    return None;
+                }
+            }
+            films.push(v);
+        }
+        let state = match clock {
+            Some((a, c)) => Some(self.current(a, c, loc)?),
+            None => None,
+        };
+        j.corners = looks.len() == 5;
+        // 쓰이는 모양들. 바뀌는 격자면 나올 수 있는 모두
+        let masks: BTreeSet<usize> = match of.fixed {
+            Some(v) => (0..v.len()).filter(|i| of.own.contains(&v[*i])).map(|i| j.mask((i as i64 % of.size.0, i as i64 / of.size.0), of.size, |i| v[i as usize])).collect(),
+            None if j.corners => (0..256).filter(|m| [(4, 3), (5, 6), (6, 12), (7, 9)].iter().all(|(k, sides)| m >> k & 1 == 0 || m & sides == *sides)).collect(),
+            None => (0..16).collect(),
+        };
+        let (n, (w, h)) = (films.iter().map(|v| v.len()).max().unwrap(), size.unwrap());
+        if looks.len() != 16 && masks.len() as i64 * n as i64 * w * h > 1 << 21 {
+            self.err("E013", loc, format!("이어 붙일 그림이 너무 큼: 모양 {}가지 x {n}장 x {w}x{h}점", masks.len())).hint = "모두 더해 2,097,152점까지. 그림을 줄이거나 장 수를 줄인다".into();
+            return None;
+        }
+        j.table = vec![0; if j.corners { 256 } else { 16 }];
+        let mut pics = vec![];
+        for m in masks {
+            j.table[m] = pics.len() as u16;
+            let sides: Vec<&str> = SIDES.iter().enumerate().filter(|k| m >> k.0 & 1 == 1).map(|k| k.1 .0).collect();
+            let name = format!("{}[{}]", of.name, sides.join(" "));
+            let film: Vec<i64> = (0..n)
+                .map(|k| {
+                    let at = |i: usize| films[i][k % films[i].len()];
+                    if looks.len() == 16 {
+                        return at(m);
+                    }
+                    let px = quilt(&self.p.sprites, (m, j.corners), at, of.right, of.down, (w, h));
+                    let name = if n > 1 { format!("{name}.{k}") } else { name.clone() };
+                    self.p.sprites.push(SpriteD::new(name, w, h, px));
+                    self.p.sprites.len() as i64 * 2 - 2
+                })
+                .collect();
+            pics.push(match state {
+                Some(state) => {
+                    self.p.flows.push(Flow { name, state, pics: film });
+                    Pic::Flow(self.p.flows.len() - 1)
+                }
+                None => Pic::Sprite(film[0] as usize / 2),
+            });
+        }
+        Some((pics, Pick::Join(j)))
+    }
+
+    fn look(&mut self, x: &PicX, loc: Loc, square: bool) -> Option<Look> {
         match x {
+            PicX::Clip(a, c) => {
+                let Some(i) = self.p.anims.iter().position(|d| d.name == *a) else {
+                    if self.syms.contains_key(a) {
+                        self.err("E016", loc, format!("`{a}` 은(는) anim 이 아님"));
+                    } else {
+                        self.unknown(a, loc, None);
+                    }
+                    return None;
+                };
+                let have = &self.p.enums[self.p.anims[i].of].variants;
+                match have.iter().position(|v| v == c) {
+                    Some(n) => Some(Look::Clip(i, n)),
+                    None => {
+                        let have = have.join(", ");
+                        self.err("E010", loc, format!("`{a}` 에 클립 `{c}` 이(가) 없음")).hint = format!("있는 것: {have}");
+                        None
+                    }
+                }
+            }
             PicX::Name(n) => match self.syms.get(n) {
-                Some(Sym::Sprite(i)) => Some(Pic::Sprite(*i)),
+                Some(Sym::Sprite(i)) => Some(Look::Sprite(*i)),
                 Some(_) => {
-                    self.err("E016", loc, format!("`{n}` 은(는) sprite 가 아님"));
+                    let hint = if self.p.anims.iter().any(|a| a.name == *n) { format!("움직이는 칸은 클립의 이름까지 적는다: {n}.클립") } else { String::new() };
+                    self.err("E016", loc, format!("`{n}` 은(는) sprite 가 아님")).hint = hint;
                     None
                 }
                 None => {
@@ -436,7 +652,7 @@ impl Ck<'_> {
                 if v.is_none() {
                     self.err("E018", loc, format!("모르는 색 #{c}"));
                 }
-                v.map(Pic::Color)
+                v.map(Look::Color)
             }
         }
     }
@@ -628,7 +844,7 @@ impl Ck<'_> {
                     for k in 0..self.konst(n).clamp(1, 256) {
                         let Some((w, h, px)) = self.crop(file, &[cut[0].saturating_add(k * cut[2].clamp(0, 1 << 20)), cut[1], cut[2], cut[3]], c.loc) else { break };
                         v.push(self.p.sprites.len() as i64 * 2);
-                        self.p.sprites.push(SpriteD { name: format!("{}.{}[{k}]", a.name, c.name), w, h, px });
+                        self.p.sprites.push(SpriteD::new(format!("{}.{}[{k}]", a.name, c.name), w, h, px));
                     }
                 }
             }
@@ -898,4 +1114,57 @@ impl Ck<'_> {
 /// 이미 끝난 재생이면 끝난 채로(4), 아니면 e
 fn when_done(h: Held, e: E, loc: Loc) -> E {
     when(op(Op::Ge, h.get(NEWS, loc), num(3, loc)), num(4, loc), e)
+}
+
+/// 타일에 적은 그림 하나
+#[derive(Clone, Copy)]
+enum Look {
+    Sprite(usize),
+    Color(u32),
+    /// anim 과 클립의 번호
+    Clip(usize, usize),
+}
+
+/// 이어지는 지형 하나가 놓인 곳
+struct Joining<'a> {
+    /// 층.칸
+    name: String,
+    /// 격자의 칸 수
+    size: (i64, i64),
+    right: [i64; 2],
+    down: [i64; 2],
+    /// 이 그림을 쓰는 칸의 값들
+    own: Vec<i64>,
+    fixed: Option<&'a [i64]>,
+}
+
+/// 네 조각으로 이어 붙인다. 칸을 네 쪽으로 나누고, 쪽마다 맞닿은 두 변이 이어졌는지를 보아 그림을 고른다:
+/// 둘 다 끊겼으면 혼자(0), 위아래만 이어졌으면 세로(1), 옆만이면 가로(2), 둘 다면 가운데(3), 그런데 모서리가 비었으면 안쪽 모서리(4)
+fn quilt(sprites: &[SpriteD], (mask, corners): (usize, bool), part: impl Fn(usize) -> i64, right: [i64; 2], down: [i64; 2], (w, h): (i64, i64)) -> Vec<u32> {
+    let [ox, oy] = stand(extent(right, down), w, h);
+    let turn = right[0] * down[1] - right[1] * down[0];
+    let on = |k: usize| mask >> k & 1 == 1;
+    let one = |i: i64| {
+        let (x, y) = (i % w, i / w);
+        // 칸의 한가운데에서 이 점의 한가운데까지 (두 배로 셈한다)
+        let d = [2 * (ox + x) + 1 - right[0] - down[0], 2 * (oy + y) + 1 - right[1] - down[1]];
+        let east = (d[0] * down[1] - d[1] * down[0]) * turn.signum() >= 0;
+        let south = (right[0] * d[1] - right[1] * d[0]) * turn.signum() >= 0;
+        let (side, end) = (on(if east { 1 } else { 3 }), on(if south { 2 } else { 0 }));
+        let corner = match (south, east) {
+            (false, true) => 4,
+            (true, true) => 5,
+            (true, false) => 6,
+            (false, false) => 7,
+        };
+        let n = part(match (side, end) {
+            (false, false) => 0,
+            (false, true) => 1,
+            (true, false) => 2,
+            (true, true) => 3,
+        });
+        let n = if corners && side && end && !on(corner) { part(4) } else { n };
+        sprites[n as usize / 2].px[(y * w + if n & 1 == 1 { w - 1 - x } else { x }) as usize]
+    };
+    (0..w * h).map(one).collect()
 }

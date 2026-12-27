@@ -163,6 +163,11 @@ impl<'c> Vm<'c> {
         self.run(self.c.draw, Some(canvas)).map(|_| ())
     }
 
+    /// 전체, 음악, 효과음의 음량 (0~100)
+    pub fn volume(&self) -> [i64; 3] {
+        self.c.mixer.map_or([100; 3], |at| [0, 1, 2].map(|i| self.mem[at as usize + i]))
+    }
+
     /// 상태를 읽기만 하는 식 (규칙, 목표, 기대)
     pub fn eval(&mut self, f: usize) -> Res<i64> {
         self.run(f, None)
@@ -339,7 +344,7 @@ impl<'c> Vm<'c> {
                         a.iter_mut().enumerate().for_each(|(i, x)| *x = self.regs.get(fp + base as usize + i).copied().unwrap_or(0));
                         let from = if WATCH { Some(self.whence(pc, fp, &stack)) } else { None };
                         match d {
-                            Draw::Tiles(i) => self.scene.tiles(cv, &c.sprites, &c.layers[i], i as u16, &self.mem, [a[0], a[1]], from, self.watch.as_mut()),
+                            Draw::Tiles(i) => self.scene.tiles(cv, &c.sprites, (&c.layers[i], &c.flows), i as u16, &self.mem, [a[0], a[1]], from, self.watch.as_mut()),
                             _ => self.scene.put(cv, &c.sprites, d, a, &self.text, from, self.watch.as_mut()),
                         }
                     }

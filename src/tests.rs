@@ -521,11 +521,12 @@ fn pictures_become_sprites() {
         let s = format!("game \"t\" {{ screen 64 64 }} {decl} state {{ w: int[0 to 9] = 0 }} system s writes w {{ w = width(a) }} tick {{ s }} draw {{ image(a, 0, 0) }}");
         crate::check::load(&[("s".into(), s, false)], &art).1
     };
+    // 완전히 투명한 점은 하나의 값이고, 비치는 점은 맨 앞 두 자리에 투명한 정도(255 - 알파)를 갖는다
     let none = u32::MAX;
     let a = &load("sprite a = \"a.png\"").unwrap().sprites[0];
-    assert_eq!((a.w, a.h, &a.px[..]), (4, 2, &[0xff0000, 0xff00, 0xff, 0xffffff, none, none, 0, 0x808080][..]));
+    assert_eq!((a.w, a.h, &a.px[..]), (4, 2, &[0xff0000, 0xff00, 0xff, 0xffffff, none, 0x9b090909, 0, 0x37808080][..]));
     let a = &load("sprite a = \"a.png\" cut (1, 0, 2, 2)").unwrap().sprites[0];
-    assert_eq!((a.w, a.h, &a.px[..]), (2, 2, &[0xff00, 0xff, none, 0][..]));
+    assert_eq!((a.w, a.h, &a.px[..]), (2, 2, &[0xff00, 0xff, 0x9b090909, 0][..]));
     assert_eq!(load("sprite a = \"b.png\"").unwrap().sprites[0].px, [0x040506, 0x010203]);
     let fail = |decl: &str| load(decl).err().unwrap().iter().map(|d| (d.code, d.hint.clone())).collect::<Vec<_>>();
     assert_eq!(fail("sprite a = \"a.png\" cut (3, 0, 2, 2)")[0].0, "E013");
@@ -1069,7 +1070,7 @@ fn verifier_never_contradicts_the_vm() {
     assert!(broken > n as usize / 4 || n < 50, "시험이 충분히 매섭지 않음");
 }
 
-/// 재생, 효과, 카메라를 쓰는 짧은 프로그램. 엔진이 풀어 쓴 문장(묶음)을 증명기가 빠뜨리면 여기서 드러난다
+/// 재생, 효과, 카메라, 음량, 섞기, 도는 타일을 쓰는 짧은 프로그램. 엔진이 풀어 쓴 문장(묶음)을 증명기가 빠뜨리면 여기서 드러난다
 struct Shows {
     r: Rng,
     /// 지금 돌고 있는 원소
@@ -1101,8 +1102,9 @@ impl Shows {
     }
     fn change(&mut self) -> String {
         let (h, clip) = self.held();
-        let s = match self.r.below(10) {
+        let s = match self.r.below(11) {
             0..=3 => format!("{h} = {clip}"),
+            10 => format!("board[a % 4] = {}", self.pick(&["(board[a % 4] + 1) % 3", "a % 3", "2"])),
             4 => format!("restart {h}"),
             5 => format!("{h}.speed = {}", self.pick(&["0", "50", "100", "a * 60", "400"])),
             6 => format!("flash {h} #white for a"),
@@ -1150,13 +1152,19 @@ impl Shows {
         self.of = None;
         s + if outer { "}" } else { "" }
     }
+    /// 0~100 이어야 하는 자리에 적을 식. 셋에 하나쯤은 벗어날 수 있다
+    fn percent(&mut self) -> &'static str {
+        self.pick(&["a * 10", "a * 16", "a * 17", "if f then 0 else 100", "look.frame * 50", "look.frame * 51", "100 - a * 17", "count(foes) * 33", "clamp(view.x, 0, 100)", "board[a % 4] * 50"])
+    }
     fn source(&mut self) -> (String, String) {
         let once = self.pick(&["", "once"]);
         let every = self.pick(&["1", "2", "[1, 3, 2]"]);
         let when = self.pick(&["", "when f", "when a < 4"]);
         let camera = self.pick(&["", "bounds: (0, 0, 90, 70)", "bounds: (a, 0, 40, 40)  shake: a", "ease: 3  dead: 6", "speed: a  snap: f"]);
+        let [loud, mute, deep, thin] = [0; 4].map(|_| self.percent());
         let src = format!(
-            "game \"t\" {{ screen 64 64 }} sprite pic0 {{ \"R\" }} sprite pic1 {{ \"G\" }}
+            "game \"t\" {{ screen 64 64 }} array board[4]: int[0 to 2] = 0  mixer {{ music: {loud}  master: {mute} }}
+             tiles land = board wide 2 size 4 {{ 1 = blob.x  2 = join [blob.x, pic1, pic0, pic1] }} sprite pic0 {{ \"R\" }} sprite pic1 {{ \"G\" }}
              anim hero {when} {{ a = pic0  b = [pic0, pic1, pic0] every {every} {once}  c = [pic1, pic0] every 2 once  d = flip b }}
              anim blob {{ x = [pic0, pic1] every 2  y = pic1 }}
              state {{ a: int[0 to 6] = 2  f: bool = false  look: hero = hero.b }}
@@ -1165,7 +1173,7 @@ impl Shows {
              start {{ spawn foes {{ n: 1, look: blob.x }} else {{ }} spawn foes {{ n: 2, look: blob.y }} else {{ }} }}
              system s0 writes a {{\n{}\n}}
 system s1 writes a {{\n{}\n}}
-             tick {{ s0 s1 }} draw {{ in view {{ image(look, 0, 0)  for g in foes {{ image(g.look, g.n, 0) }} }} }}",
+             tick {{ s0 s1 }} draw {{ in view {{ tiles(land)  blend Alpha {deep} {{ image(look, 0, 0)  for g in foes {{ blend Additive {thin} {{ image(g.look, g.n, 0) }} }} }} }} }}",
             self.body(),
             self.body()
         );

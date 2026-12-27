@@ -5,6 +5,7 @@
 //! "조건까지 가기", "마지막 몇 장면", "값이 바뀔 때마다"라는 도구의 꼴은 pyxel-mcp(MIT)를 참고했다. 코드는 옮기지 않았다.
 
 use crate::fence::Fence;
+use crate::plays::Keeper;
 use crate::project::{self, Level};
 use crate::render::Canvas;
 use crate::session::{Session, Setup};
@@ -51,6 +52,7 @@ pub struct Server {
     games: Vec<(String, Session)>,
     /// 자리를 내주고 닫힌 게임. 입력은 작으므로 남겨 두고, `again` 으로 다시 켤 수 있다
     closed: Vec<(String, Setup, Trace)>,
+    plays: Keeper,
     made: usize,
     /// 묶음 요청은 2025-03-26 판에만 있다. 그 판으로 인사했는가
     batches: bool,
@@ -161,7 +163,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "game_metrics",
         title: "플레이의 지표",
-        about: "지나온 구간을 수로 요약한다. engine 은 어느 게임에나 있는 사실: 목표와 거기까지의 가까움, 값의 최저와 최고, enum 마다 머문 틱, 생기고 사라진 수, 키를 누른 뒤 상태와 화면이 바뀌기까지의 틱(1이면 바로. 늦거나 반응이 없었으면 함께 눌린 키도), 아무 일도 없던 가장 긴 때, 살아 있는데 화면에 보이지 않은 원소, 바뀌었는데 화면이 그대로인 순간. named 는 qa.json 이 이름 붙인 것의 수. look_here 는 그 가운데 먼저 살펴볼 곳이다. 결함이라는 뜻은 아니므로 game_events 와 game_shot 으로 확인한다",
+        about: "지나온 구간을 수로 요약한다. engine 은 어느 게임에나 있는 사실: 목표와 거기까지의 가까움, 값의 최저와 최고, enum 마다 머문 틱, 생기고 사라진 수, 키를 누른 뒤 상태와 화면이 바뀌기까지의 틱(1이면 바로. 늦거나 반응이 없었으면 함께 눌린 키도), 아무 일도 없던 가장 긴 때, 살아 있는데 화면에 보이지 않은 원소, 바뀌었는데 화면이 그대로인 순간, 효과음이 몇이나 겹치고 잘렸는지. named 는 qa.json 이 이름 붙인 것의 수. look_here 는 그 가운데 먼저 살펴볼 곳이다. 결함이라는 뜻은 아니므로 game_events 와 game_shot 으로 확인한다",
         reads: true,
         args: &[
             ("from", Int(0, TOTAL as i64), "이 틱 다음부터 (빼면 처음부터)", false),
@@ -174,10 +176,10 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "game_inspect",
         title: "들여다보기",
-        about: "지금 순간을 들여다본다. what 이면 그것의 값, 화면의 어디에 그려져 있는지(가려졌거나 화면 밖이면 그렇다고), 최근에 겪은 일. x, y 이면 그 점의 색과 그 점을 칠한 것들을 위에서부터 (game_shot 에서 이상한 것을 보았을 때). 둘 다 없으면 화면을 이루는 것들의 목록",
+        about: "지금 순간을 들여다본다. what 이면 그것의 값, 화면의 어디에 그려져 있는지(가려졌거나 화면 밖이면 그렇다고), 최근에 겪은 일. x, y 이면 그 점의 색과 그 점을 칠한 것들을 위에서부터, 섞인 점이면 무엇 위에 얼마나 섞였는지도 (blend.strength 는 적힌 세기, mixed.strength_here 는 그림의 투명도까지 곱해 그 점에 쓰인 세기, 둘 다 %. game_shot 에서 이상한 것을 보았을 때). 둘 다 없으면 화면을 이루는 것들의 목록",
         reads: true,
         args: &[
-            ("what", Text(200), "foes[2], foes, hp, board, 맵과 타일 층(칸의 크기, 막힌 칸)", false),
+            ("what", Text(200), "foes[2], foes, hp, board, 맵과 타일 층(칸의 크기, 막힌 칸, 도는 칸의 지금 장(0부터)과 머무는 틱), 효과음과 음악의 이름(선언과 파형을 잰 것. 들은 것이 아니다), mixer(음량)", false),
             ("x", Int(0, 1919), "화면의 점 (그림의 좌표를 배율로 나눈 것)", false),
             ("y", Int(0, 1079), "화면의 점", false),
             GAME,
@@ -195,7 +197,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "game_save_trace",
         title: "플레이 남기기",
-        about: "여기까지의 입력을 남긴다. name 이면 proof/play/ 에 기록 파일로 (사람이 `moru run --replay play/이름` 으로 본다), expect 이면 spec 에 넣을 scenario 문장으로. 남기지 않은 플레이는 이 연결이 끝나면 사라진다. 답의 look_here 는 엔진이 이 플레이를 다시 돌려 찾은 살펴볼 곳이다",
+        about: "여기까지의 입력을 남긴다. name 이면 proof/play/ 에 기록 파일로 (사람이 `moru run --replay play/이름` 으로 본다), expect 이면 spec 에 넣을 scenario 문장으로. 남기지 않은 플레이는 proof/play/auto/ 에 저절로 남지만(되감고 다시 하며 버린 갈래, save 나 set 으로 켠 게임은 빼고), 이름과 판단이 붙지 않으므로 뜻있는 것은 직접 남긴다. 답의 look_here 는 엔진이 이 플레이를 다시 돌려 찾은 살펴볼 곳이다",
         reads: false,
         args: &[
             ("name", Text(NAME), "기록이나 시나리오의 이름. 글자, 수, _, - 만", true),
@@ -360,10 +362,23 @@ fn trace(seed: i64, s: &str, have: u32) -> Result<Trace, String> {
 
 impl Server {
     pub fn new(dir: PathBuf) -> Server {
-        Server { dir, games: vec![], closed: vec![], made: 0, batches: false }
+        Server { plays: Keeper::new(dir.clone()), dir, games: vec![], closed: vec![], made: 0, batches: false }
     }
 
     fn game(&mut self, a: &Args) -> Result<&mut Session, String> {
+        let i = self.which(a)?;
+        Ok(&mut self.games[i].1)
+    }
+
+    /// 게임이 간 뒤에 그 입력을 적어 둔다. 되감을 때는 부르지 않으므로 멀리 간 것이 남는다. 입력만으로 다시 돌릴 수 없는 것은 남겨도 거짓 기록이 된다
+    fn heard(&self, i: usize) {
+        let (name, s) = &self.games[i];
+        if s.setup.plain() {
+            self.plays.heard(name, s.trace());
+        }
+    }
+
+    fn which(&self, a: &Args) -> Result<usize, String> {
         let open: Vec<String> = self.games.iter().map(|g| g.0.clone()).collect();
         let i = match a.text("game") {
             None if open.len() == 1 => Some(0),
@@ -371,8 +386,7 @@ impl Server {
             None => return Err(format!("game 을 정한다: {}", open.join(", "))),
             Some(g) => open.iter().position(|o| o == g),
         };
-        let i = i.ok_or_else(|| format!("그런 게임이 없음 (켜 둔 것: {}). 서버가 다시 켜졌거나 {GAMES}개를 넘어 닫혔을 수 있다", open.join(", ")))?;
-        Ok(&mut self.games[i].1)
+        i.ok_or_else(|| format!("그런 게임이 없음 (켜 둔 것: {}). 서버가 다시 켜졌거나 {GAMES}개를 넘어 닫혔을 수 있다", open.join(", ")))
     }
 
     fn start(&mut self, a: &Args) -> Answer {
@@ -422,6 +436,7 @@ impl Server {
         let mut all = json!({ "game": name });
         all.as_object_mut().unwrap().append(o.as_object_mut().unwrap());
         self.games.push((name, s));
+        self.heard(self.games.len() - 1);
         if self.games.len() > GAMES {
             let (name, s) = self.games.remove(0);
             all["closed"] = name.clone().into();
@@ -432,13 +447,16 @@ impl Server {
     }
 
     fn step(&mut self, a: &Args) -> Answer {
-        let s = self.game(a)?;
+        let i = self.which(a)?;
+        let s = &mut self.games[i].1;
         if s.broken.is_some() {
             return Err(format!("규칙이 깨져 멈춘 게임이다: {}. game_goto 로 그 전으로 가거나, 고친 뒤 game_start 의 again 으로 다시 돌린다", s.violation().unwrap()));
         }
         let t = trace(1, a.text("input").unwrap(), s.tick())?;
-        let mut o = s.play(&t, a.text("until"), &a.names("look"), &a.names("log"))?;
-        if s.stale() {
+        let r = s.play(&t, a.text("until"), &a.names("look"), &a.names("log"));
+        self.heard(i);
+        let mut o = r?;
+        if self.games[i].1.stale() {
             o["stale"] = "켠 뒤에 소스가 바뀌었다. 이 게임은 옛 코드로 돌고 있다. game_start 의 again 으로 새 코드에서 다시 돌린다".into();
         }
         text(&o)
@@ -474,11 +492,13 @@ impl Server {
     }
 
     fn save_trace(&mut self, a: &Args) -> Answer {
+        let plays = self.plays.clone();
         let s = self.game(a)?;
         let name = a.text("name").unwrap();
         match a.text("expect") {
             None => {
                 let kept = s.keep(name, a.on("replace"))?;
+                plays.named(name, s.trace());
                 let mut o = json!({ "file": format!("proof/{kept}.trace"), "ticks": s.tick(), "watch": format!("moru run --replay {kept}") });
                 let engine = Qa::read(&s.pr.dir).and_then(|qa| watch::metrics(s, None, None, &qa)).unwrap_or_else(|e| json!({ "not_measured": e }));
                 // 잰 것을 파일에만 적어 두면 AI는 모르고 지나간다
@@ -808,11 +828,14 @@ fn ids(line: &str) -> (Option<String>, Option<String>) {
 /// 표준 입력이 닫힐 때까지 답한다. 표준 출력에는 규격의 말만 나가고, 그 밖의 것은 표준 오류로 간다.
 ///
 /// 읽기는 따로 한다: 긴 일을 하는 동안에도 취소를 알아듣는다. 하던 일을 끊지는 않지만 답은 보내지 않고,
-/// 아직 시작하지 않은 일은 시작하지 않는다.
+/// 아직 시작하지 않은 일은 시작하지 않는다. 플레이를 적어 두는 것도 따로 한다: 긴 검수가 도는 중에 꺼져도 남는다.
 pub fn serve(dir: PathBuf) {
     let waiting: Waiting = Arc::default();
     let (to, lines) = channel::<String>();
     let heard = waiting.clone();
+    let mut s = Server::new(dir);
+    let plays = s.plays.clone();
+    let (busy, over) = channel::<()>();
     std::thread::spawn(move || {
         let mut input = std::io::stdin().lock();
         let mut line = vec![];
@@ -831,7 +854,7 @@ pub fn serve(dir: PathBuf) {
             }
         }
     });
-    let mut s = Server::new(dir);
+    std::thread::spawn(move || plays.watch(over));
     let mut out = std::io::stdout().lock();
     for text in lines {
         let id = ids(&text).0;
@@ -845,5 +868,10 @@ pub fn serve(dir: PathBuf) {
                 break;
             }
         }
+    }
+    drop(busy);
+    // 받는 쪽이 이미 떠났을 수 있으므로 말하지 못해도 멈추지 않는다
+    if let Err(e) = s.plays.write() {
+        let _ = writeln!(std::io::stderr(), "남기지 않은 플레이를 적지 못함: {e}");
     }
 }

@@ -1,7 +1,7 @@
 //! 구문: 글자 → 토큰 → AST. 줄바꿈과 들여쓰기는 의미가 없다.
 
 use crate::diag::{Diag, Loc};
-use crate::ir::{Scope, Uses};
+use crate::ir::{Blend, Scope, Uses};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -281,12 +281,37 @@ pub struct TilesX {
     pub kinds: Vec<KindX>,
     pub text: String,
 }
-/// 칸의 글자나 값들, 그림들, 막혔는가
-pub type KindX = (Vec<Ex>, Vec<(PicX, Loc)>, bool);
+#[derive(Clone, Debug)]
+pub struct KindX {
+    pub loc: Loc,
+    pub keys: Vec<Ex>,
+    pub pics: Vec<(PicX, Loc)>,
+    pub pick: PickX,
+    pub solid: bool,
+}
+#[derive(Clone, Debug)]
+pub enum PickX {
+    Around,
+    Seed(Ex),
+    /// 더 이어지는 칸들, 맵의 끝에서 끊기는가
+    Join(Vec<Ex>, bool),
+}
 #[derive(Clone, Debug)]
 pub enum PicX {
     Name(String),
+    /// 애니메이션의 클립
+    Clip(String, String),
     Color(String),
+}
+
+impl std::fmt::Display for PicX {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            PicX::Name(n) => write!(f, "{n}"),
+            PicX::Clip(a, c) => write!(f, "{a}.{c}"),
+            PicX::Color(c) => write!(f, "#{c}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -321,6 +346,8 @@ pub enum Item {
     Sound(String, Vec<(String, Ex)>),
     Music(String, Vec<(String, Note)>),
     Camera(CameraX),
+    /// 전체, 음악, 효과음의 음량: 이름과 식
+    Mixer(Vec<(String, Loc, Ex)>),
     Tiles(TilesX),
     Anim(AnimX),
     Fn {
@@ -390,7 +417,7 @@ const RESERVED: &[&str] = &[
     "false", "rand", "any", "old", "when", "writes", "int", "bool",
 ];
 
-const LATER: [&str; 3] = ["anim", "camera", "tiles"];
+const LATER: [&str; 4] = ["anim", "camera", "tiles", "mixer"];
 const CMP: [&str; 6] = ["==", "!=", "<=", ">=", "<", ">"];
 const DRAW: [&str; 9] = ["tiles", "background", "rect", "circle", "line", "image", "text", "centered", "frame"];
 
@@ -889,6 +916,18 @@ impl Parser {
                 SX::Scope(s, vec![self.expr()?], self.block()?)
             }
             // 게임이 지은 이름과 섞이지 않게, 뒤에 이름이 올 때만 이 뜻이다
+            // blend 뒤에 이름이 바로 올 때만. `blend = 3` 은 게임이 지은 이름이다
+            "blend" if matches!(*self.ahead(1), Tok::Id(_)) => {
+                self.next();
+                let l = self.loc();
+                let mode = match self.next() {
+                    Tok::Id(m) if m == "Alpha" => Blend::Alpha,
+                    Tok::Id(m) if m == "Additive" => Blend::Additive,
+                    _ => return Err(Diag::new("E010", l, "그런 섞는 방식이 없음").hint("blend Alpha 50 { 비치는 그림들 }, blend Additive { 빛나는 그림들 }. 수는 세기(0~100)이고 없으면 100")),
+                };
+                let strength = if self.is("{") { vec![] } else { vec![self.expr()?] };
+                SX::Scope(Scope::Blend(mode), strength, self.block()?)
+            }
             "restart" | "blink" if matches!(*self.ahead(1), Tok::Id(_)) => {
                 self.next();
                 let of = self.atom()?;
@@ -1010,7 +1049,8 @@ impl Parser {
             self.next();
             return Ok((PicX::Color(c), loc));
         }
-        Ok((PicX::Name(self.name()?), loc))
+        let n = self.name()?;
+        Ok((if self.eat(".") { PicX::Clip(n, self.name()?) } else { PicX::Name(n) }, loc))
     }
 
     /// 이 낱말이 문장의 머리말인가. 대입이면 게임이 지은 이름이다: `depth = 3`, `layer[i] += 1`
@@ -1239,12 +1279,23 @@ impl Parser {
                 while !self.eat("}") {
                     let l = self.loc();
                     let keys = self.keys()?;
-                    let mut pics = vec![];
+                    let (mut pics, mut pick) = (vec![], PickX::Around);
                     if self.eat("=") {
+                        let join = self.kw("join") && matches!(self.ahead(1), Tok::P("["));
+                        if join {
+                            self.next();
+                        }
                         if self.eat("[") {
                             while !self.eat("]") {
                                 pics.push(self.pic()?);
                                 self.eat(",");
+                            }
+                            if join {
+                                let with = if self.eat("with") { self.keys()? } else { vec![] };
+                                pick = PickX::Join(with, self.eat("bounded"));
+                            } else if self.kw("seed") && !matches!(self.ahead(1), Tok::P("=" | ",")) {
+                                self.next();
+                                pick = PickX::Seed(self.atom()?);
                             }
                         } else {
                             pics.push(self.pic()?);
@@ -1254,7 +1305,7 @@ impl Parser {
                     if pics.is_empty() && !solid {
                         return Err(Diag::new("E002", l, "칸에 그림도 solid 도 없음").hint("'#' = 그림. 여러 칸이 같은 그림이면 쉼표로 잇는다: '.', 'T' = grass. 그리지 않는 칸은 적지 않는다"));
                     }
-                    kinds.push((keys, pics, solid));
+                    kinds.push(KindX { loc: l, keys, pics, pick, solid });
                 }
                 Item::Tiles(TilesX { name, grid, wide, right, down, kinds, text: self.canon(from) })
             }
@@ -1271,9 +1322,22 @@ impl Parser {
                 }
                 Item::Camera(CameraX { name: n, fields: v, text: self.canon(from) })
             }
+            "mixer" => {
+                self.want("{")?;
+                let mut v = vec![];
+                while !self.eat("}") {
+                    let l = self.loc();
+                    // music 은 예약어지만 여기서는 음량의 이름이다
+                    let Tok::Id(k) = self.next() else { return Err(Diag::new("E002", l, "음량의 이름이 와야 함").hint("mixer { master: 100, music: 60, sfx: 80 }")) };
+                    self.want(":")?;
+                    v.push((k, l, self.expr()?));
+                    self.eat(",");
+                }
+                Item::Mixer(v)
+            }
             "sound" => {
                 let n = self.name()?;
-                self.want("{")?;
+                self.want("{").map_err(|d| d.hint(format!("sound {n} {{ preset: Coin }} 또는 sound {n} {{ freq: 600, slide: 200, ms: 120, volume: 40, noise: 0 }}")))?;
                 let mut v = vec![];
                 while !self.eat("}") {
                     let k = self.name()?;
@@ -1401,7 +1465,7 @@ impl Parser {
             }
             _ => {
                 self.i = from;
-                return self.fail("선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, anim, camera, tiles, fn, action, system, start, draw, tick / intent, rule, goal, scenario)");
+                return self.fail("선언(game, const, enum, state, save, pool, array, data, map, palette, sprite, sound, music, mixer, anim, camera, tiles, fn, action, system, start, draw, tick / intent, rule, goal, scenario)");
             }
         })
     }
