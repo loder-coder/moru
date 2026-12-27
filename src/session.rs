@@ -1,0 +1,714 @@
+//! 켜 둔 게임: 입력을 주고, 들여다보고, 아무 틱으로나 돌아간다.
+//!
+//! 게임은 결정적이므로 저장하는 것은 입력뿐이고, 되감기는 처음부터 다시 돌리기다.
+//! `moru sim`, MCP 서버, 앞으로의 Studio 미리보기가 모두 이것을 쓴다.
+
+use crate::code::{compile, Code, STATE};
+use crate::ir::{self, Program};
+use crate::project::{self, Project};
+use crate::render::Canvas;
+use crate::sim::{self, Trace};
+use crate::vm::{Input, Violation, Vm};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// 어떻게 켜는가. save 는 켤 때 저장되어 있던 값, set 은 켠 뒤 바꿔 넣는 값: "score=40, mode=Over, board[3]=1"
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    pub seed: i64,
+    pub save: String,
+    pub set: String,
+}
+
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup { seed: 1, save: String::new(), set: String::new() }
+    }
+}
+
+/// 멈춘 순간. 여기서 이어 돌리면 멈춘 적이 없는 것과 같다
+#[derive(Clone)]
+struct Moment {
+    mem: Vec<i64>,
+    music: Option<u16>,
+}
+
+impl Moment {
+    fn of(vm: &Vm) -> Moment {
+        Moment { mem: vm.mem.clone(), music: vm.music }
+    }
+    fn wake<'c>(&self, c: &'c Code) -> Vm<'c> {
+        let mut vm = Vm::new(c, 0, true);
+        vm.mem.clone_from(&self.mem);
+        vm.music = self.music;
+        vm
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    /// 준 입력을 다 썼다
+    End,
+    /// 조건이 참이 되었다
+    Until,
+    /// 규칙이나 안전 검사가 깨졌다
+    Violation,
+    /// 조건식을 계산할 수 없었다 (범위 밖의 칸 등)
+    Condition(String),
+}
+
+/// 검사 코드에 끼워 넣은 조건식 하나
+pub struct Condition {
+    code: Code,
+    f: usize,
+}
+
+type Files = Vec<(PathBuf, u64, Option<SystemTime>)>;
+
+pub struct Session {
+    pub pr: Project,
+    pub c: Code,
+    pub setup: Setup,
+    /// 켠 직후. 그때 이미 깨졌으면 그것도
+    first: (Moment, Option<Violation>),
+    now: Moment,
+    /// 지금까지 준 입력. 되감아도 남아서 다시 앞으로 갈 수 있다
+    inputs: Vec<Input>,
+    at: usize,
+    pub broken: Option<Violation>,
+    /// 목표마다 처음 닿은 틱
+    goals: Vec<Option<u32>>,
+    files: Files,
+}
+
+/// 소스 파일의 크기와 시각. 켠 뒤에 바뀌었는지 본다
+fn stamp(dir: &Path) -> Files {
+    let list = |d: &str| std::fs::read_dir(dir.join(d)).into_iter().flatten().filter_map(|e| e.ok());
+    let mut v: Files = ["src", "spec", "art"].iter().flat_map(|d| list(d)).filter_map(|e| e.metadata().ok().map(|m| (e.path(), m.len(), m.modified().ok()))).collect();
+    v.sort();
+    v
+}
+
+impl Session {
+    /// 바깥 Err 는 켤 수 없는 까닭. 소스의 오류는 AI가 읽는 JSON 이다
+    pub fn open(dir: &Path, setup: Setup) -> Result<Session, Value> {
+        let files = stamp(dir);
+        match project::open(dir) {
+            Err(e) => Err(e.into()),
+            Ok(Err(ds)) => Err(json!({ "status": "INVALID", "errors": ds })),
+            Ok(Ok(pr)) => Session::new(pr, setup, files).map_err(Value::from),
+        }
+    }
+
+    pub fn of(pr: Project, setup: Setup) -> Result<Session, String> {
+        let files = stamp(&pr.dir);
+        Session::new(pr, setup, files)
+    }
+
+    fn new(pr: Project, setup: Setup, files: Files) -> Result<Session, String> {
+        let c = compile(&pr.p, true);
+        let mut vm = Vm::new(&c, setup.seed, true);
+        for (_, v, name) in places(&pr.p, &setup.save)? {
+            if !pr.p.states.iter().any(|d| d.saved && d.name == name) {
+                return Err(format!("`{name}` 은(는) save 에 있는 값이 아님"));
+            }
+            vm.load(&[(name, v)]);
+        }
+        let broken = vm.begin().err();
+        places(&pr.p, &setup.set)?.into_iter().for_each(|(at, v, _)| vm.mem[at] = v);
+        let now = Moment::of(&vm);
+        let mut s = Session { goals: vec![None; pr.p.goals.len()], first: (now.clone(), broken.clone()), now, broken, pr, c, setup, inputs: vec![], at: 0, files };
+        s.meet();
+        Ok(s)
+    }
+
+    pub fn tick(&self) -> u32 {
+        self.at as u32
+    }
+    /// 되감기 전에 가장 멀리 갔던 틱
+    pub fn last(&self) -> u32 {
+        self.inputs.len() as u32
+    }
+    /// 켠 뒤에 소스나 그림이 바뀌었는가. 바뀌었어도 이 게임은 옛 코드로 돈다
+    pub fn stale(&self) -> bool {
+        stamp(&self.pr.dir) != self.files
+    }
+    pub fn mem(&self) -> &[i64] {
+        &self.now.mem
+    }
+    pub fn music(&self) -> Option<&str> {
+        self.now.music.map(|i| self.c.musics[i as usize].name.as_str())
+    }
+    pub fn trace(&self) -> Trace {
+        let mut t = Trace { seed: self.setup.seed, ..Default::default() };
+        self.inputs[..self.at].iter().for_each(|i| t.push(*i, 1));
+        t
+    }
+
+    /// 켠 순간에 이미 닿아 있는 목표
+    fn meet(&mut self) {
+        let mut vm = self.now.wake(&self.c);
+        for (g, met) in self.c.goals.iter().zip(&mut self.goals) {
+            *met = (self.broken.is_none() && vm.eval(g.0).is_ok_and(|v| v != 0)).then_some(0);
+        }
+    }
+
+    fn advance(&mut self, inputs: &[Input], until: Option<&Condition>, see: &mut dyn FnMut(u32, &Vm)) -> Stop {
+        let c = until.map_or(&self.c, |u| &u.code);
+        let mut vm = self.now.wake(c);
+        let mut stop = if self.broken.is_some() { Stop::Violation } else { Stop::End };
+        for i in inputs {
+            if stop != Stop::End {
+                break;
+            }
+            self.broken = vm.tick(*i).err();
+            self.at += 1;
+            let t = self.at as u32;
+            see(t, &vm);
+            if self.broken.is_some() {
+                stop = Stop::Violation;
+                break;
+            }
+            for (g, met) in c.goals.iter().zip(&mut self.goals) {
+                if met.is_none() && vm.eval(g.0).is_ok_and(|v| v != 0) {
+                    *met = Some(t);
+                }
+            }
+            match until.map(|u| vm.eval(u.f)) {
+                Some(Ok(0)) | None => {}
+                Some(Ok(_)) => stop = Stop::Until,
+                Some(Err(v)) => stop = Stop::Condition(v.what),
+            }
+        }
+        self.now = Moment::of(&vm);
+        stop
+    }
+
+    /// 입력을 주며 간다. 조건은 한 틱을 간 뒤마다 본다. 되감은 자리에서 가면 그 뒤의 옛 입력은 버린다.
+    pub fn step(&mut self, inputs: &[Input], until: Option<&Condition>, see: &mut dyn FnMut(u32, &Vm)) -> Stop {
+        let from = self.at;
+        let stop = self.advance(inputs, until, see);
+        self.inputs.truncate(from);
+        self.inputs.extend(&inputs[..self.at - from]);
+        stop
+    }
+
+    /// 지나온 아무 틱으로 간다
+    pub fn goto(&mut self, t: u32) -> Result<(), String> {
+        if t > self.last() {
+            return Err(format!("{t}틱은 아직 가지 않은 곳 (지금까지 {}틱). game_step 으로 간다", self.last()));
+        }
+        let inputs = std::mem::take(&mut self.inputs);
+        (self.now, self.broken) = self.first.clone();
+        self.at = 0;
+        self.meet();
+        self.advance(&inputs[..t as usize], None, &mut |_, _| {});
+        self.inputs = inputs;
+        Ok(())
+    }
+
+    /// 지나온 틱들의 화면. `want` 는 커지는 순서
+    pub fn frames(&self, want: &[u32]) -> Vec<Canvas> {
+        let shot = |vm: &mut Vm| {
+            let mut cv = Canvas::new(self.c.w, self.c.h);
+            let _ = vm.draw(&mut cv);
+            cv
+        };
+        if want == [self.tick()] {
+            return vec![shot(&mut self.now.wake(&self.c))];
+        }
+        let mut vm = self.first.0.wake(&self.c);
+        let mut out = vec![];
+        let mut next = want.iter().peekable();
+        for t in 0..=self.last() {
+            while next.next_if(|w| **w == t).is_some() {
+                out.push(shot(&mut vm));
+            }
+            match self.inputs.get(t as usize) {
+                Some(i) if next.peek().is_some() => drop(vm.tick(*i)),
+                _ => break,
+            }
+        }
+        out
+    }
+
+    /// 명세에 몇 줄을 보탠 같은 게임. 상태의 배치는 그대로여야 한다
+    fn with_spec(&self, extra: &str) -> Result<(Program, Code), String> {
+        const NAME: &str = "조건";
+        let s = &self.pr.src;
+        let mut files: Vec<_> = s.names.iter().zip(&s.texts).map(|(n, t)| (n.clone(), t.clone(), n.starts_with("spec/"))).collect();
+        files.push((NAME.into(), format!("intent MORU__ \"켜 둔 게임이 잠깐 보탠 것\" manual\n{extra}\n"), true));
+        let p = crate::check::load(&files, &self.pr.art).1.map_err(|ds| {
+            let one = |d: &crate::diag::Diag| format!("{} {}{}", d.code, d.message, if d.hint.is_empty() { String::new() } else { format!(" ({})", d.hint) });
+            ds.iter().map(one).collect::<Vec<_>>().join("; ")
+        })?;
+        let old = &self.pr.p;
+        let count = |p: &Program| [p.rules.len(), p.goals.len(), p.intents.len(), p.scenarios.len()];
+        let mut want = count(old);
+        want[2] += 1;
+        want[3] += 1;
+        let c = compile(&p, true);
+        if count(&p) != want || c.init != self.c.init {
+            return Err("식 하나만 적는다".into());
+        }
+        Ok((p, c))
+    }
+
+    /// `gems == 5 or mode == Mode.Over` 꼴의 조건. scenario 의 expect 에 쓸 수 있는 식이면 된다
+    pub fn condition(&self, text: &str) -> Result<Condition, String> {
+        let (p, code) = self.with_spec(&format!("scenario moru__ for MORU__ {{\n  expect {text}\n}}")).map_err(|e| format!("조건 `{text}`: {e}"))?;
+        if p.scenarios.last().unwrap().steps.len() != 1 {
+            return Err(format!("조건 `{text}`: 식 하나만 적는다"));
+        }
+        let f = code.expects.last().unwrap()[0];
+        Ok(Condition { code, f })
+    }
+
+    /// 여기까지의 입력을 scenario 로. expect 는 지금 참이어야 하고, 만든 시나리오를 실제로 돌려 확인한다.
+    pub fn scenario(&self, name: &str, intent: &str, expect: &str) -> Result<String, String> {
+        if self.setup != (Setup { seed: self.setup.seed, ..Setup::default() }) {
+            return Err("save 나 set 으로 바꿔서 켠 게임은 시나리오로 적을 수 없다".into());
+        }
+        let mut body = String::new();
+        if self.setup.seed != 1 {
+            body += &format!("  seed {}\n", self.setup.seed);
+        }
+        let mut mouse = (0, 0);
+        for (i, n) in &self.trace().runs {
+            if (i.mx, i.my) != mouse {
+                mouse = (i.mx, i.my);
+                body += &format!("  mouse ({}, {})\n", i.mx, i.my);
+            }
+            let keys: Vec<String> = (0..ir::KEYS.len()).filter(|k| i.keys >> k & 1 == 1).map(|k| format!("Key.{}", ir::KEYS[k])).collect();
+            body += &if keys.is_empty() { format!("  wait {n}\n") } else { format!("  hold {} for {n}\n", keys.join(", ")) };
+        }
+        body += &format!("  expect {expect}\n");
+        let (p, c) = self.with_spec(&format!("scenario moru__ for MORU__ {{\n{body}}}"))?;
+        let r = sim::scenario(&p, &c, p.scenarios.len() - 1, &mut vec![false; p.rules.len()]);
+        match r.error {
+            Some(e) => Err(format!("만든 시나리오가 통과하지 못함: {}", e.message)),
+            None => Ok(format!("scenario {name} for {intent} {{\n{body}}}\n")),
+        }
+    }
+
+    /// 여기까지의 입력을 proof/play/ 에 남긴다. `moru run --replay play/이름` 으로 사람이 볼 수 있다
+    pub fn keep(&self, name: &str) -> Result<String, String> {
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+            return Err(format!("`{name}`: 이름은 글자, 수, _, - 만"));
+        }
+        if self.setup != (Setup { seed: self.setup.seed, ..Setup::default() }) {
+            return Err("save 나 set 으로 바꿔서 켠 게임은 기록 파일로 남길 수 없다".into());
+        }
+        let name = format!("play/{name}");
+        self.pr.save_trace(&name, &self.trace()).map_err(|e| format!("proof/{name}.trace: {e}"))?;
+        Ok(name)
+    }
+
+    // ── AI가 읽는 보고 ──
+
+    /// 상태를 이름 붙여서. `look` 이 비었으면 전부
+    pub fn look(&self, look: &[String]) -> Result<Value, String> {
+        let all = sim::dump(&self.pr.p, &self.c, &self.now.mem);
+        if look.is_empty() {
+            return Ok(all);
+        }
+        let mut o = Map::new();
+        for n in look {
+            let have = || all.as_object().unwrap().keys().chain(self.pr.p.maps.iter().map(|m| &m.name)).cloned().collect::<Vec<_>>().join(" ");
+            let v = all.get(n).cloned().or_else(|| self.map(n)).ok_or_else(|| format!("`{n}`: 그런 state, array, pool, map 이 없음 (있는 것: {})", have()))?;
+            o.insert(n.clone(), v);
+        }
+        Ok(o.into())
+    }
+
+    /// 맵은 바뀌지 않으므로 이름을 대고 물을 때만 보인다. 소스에 적힌 모양 그대로
+    fn map(&self, name: &str) -> Option<Value> {
+        let m = self.pr.p.maps.iter().find(|m| m.name == name)?;
+        let row = |r: &[i64]| r.iter().map(|c| char::from_u32(*c as u32).unwrap_or('?')).collect::<String>();
+        Some(m.cells.chunks(m.w as usize).map(row).collect())
+    }
+
+    pub fn reached(&self) -> Map<String, Value> {
+        self.pr.p.goals.iter().zip(&self.goals).filter_map(|(g, t)| Some((g.name.clone(), (*t)?.into()))).collect()
+    }
+
+    pub fn violation(&self) -> Option<Value> {
+        let v = self.broken.as_ref()?;
+        Some(json!({ "code": v.code, "what": v.what, "unit": v.unit, "at": self.pr.src.at(v.loc) }))
+    }
+
+    /// 입력대로 가고, 그사이에 바뀐 것만 알려 준다. `log` 의 값은 바뀔 때마다 적는다.
+    pub fn play(&mut self, t: &Trace, until: Option<&str>, look: &[String], log: &[String]) -> Result<Value, String> {
+        const LOG: usize = 60;
+        let until = until.map(|u| self.condition(u)).transpose()?;
+        self.look(look)?;
+        let p = &self.pr.p;
+        let slot = |n: &String| p.states.iter().position(|s| s.name == *n).ok_or(format!("`{n}`: log 에는 state 와 save 의 값만"));
+        let slots: Vec<usize> = log.iter().map(slot).collect::<Result<_, _>>()?;
+        let kinds: Vec<_> = p.states.iter().map(|s| s.ty.kind).collect();
+        let (before, from, met) = (self.now.mem.clone(), self.at, self.goals.clone());
+        let mut last: Vec<i64> = slots.iter().map(|s| before[STATE as usize + s]).collect();
+        let mut raw: Vec<(u32, usize, i64)> = vec![];
+        let mut sounds: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
+        let inputs: Vec<Input> = t.inputs().collect();
+        let stop = self.step(&inputs, until.as_ref(), &mut |t, vm| {
+            vm.sounds.iter().for_each(|s| sounds.entry(*s).or_default().push(t));
+            for (i, s) in slots.iter().enumerate() {
+                let v = vm.mem[STATE as usize + s];
+                if v != last[i] {
+                    last[i] = v;
+                    raw.push((t, i, v));
+                }
+            }
+        });
+        let mut o = Map::new();
+        o.insert("tick".into(), self.at.into());
+        o.insert("ran".into(), (self.at - from).into());
+        o.insert("stopped".into(), match &stop {
+            Stop::End => "end".into(),
+            Stop::Until => "until".into(),
+            Stop::Violation => "violation".into(),
+            Stop::Condition(why) => format!("조건을 계산할 수 없음: {why}").into(),
+        });
+        o.insert("changed".into(), self.diff(&before).into());
+        if !look.is_empty() {
+            o.insert("look".into(), self.look(look)?);
+        }
+        if !log.is_empty() {
+            let mut rows: Vec<Value> = vec![];
+            for (t, i, v) in &raw {
+                let v = self.pr.p.show(kinds[slots[*i]], *v);
+                let full = rows.len() == LOG;
+                match rows.last_mut().filter(|r| r["tick"] == *t) {
+                    Some(r) => r[&log[*i]] = v,
+                    None if full => break,
+                    None => {
+                        rows.push(json!({ "tick": t }));
+                        rows.last_mut().unwrap()[&log[*i]] = v;
+                    }
+                }
+            }
+            if raw.last().is_some_and(|r| rows.last().is_some_and(|x| x["tick"] != r.0)) {
+                o.insert("log_cut".into(), format!("너무 많아 처음 {LOG}번만. 짧게 나누어 간다").into());
+            }
+            o.insert("log".into(), rows.into());
+        }
+        if !sounds.is_empty() {
+            let one = |(s, t): (&u16, &Vec<u32>)| (self.c.sounds[*s as usize].name.clone(), json!({ "times": t.len(), "at": &t[..t.len().min(5)] }));
+            o.insert("sounds".into(), sounds.iter().map(one).collect::<Map<_, _>>().into());
+        }
+        o.insert("music".into(), self.music().into());
+        let new: Map<String, Value> = self.reached().into_iter().filter(|(n, _)| self.pr.p.goals.iter().zip(&met).any(|(g, m)| g.name == *n && m.is_none())).collect();
+        if !new.is_empty() {
+            o.insert("goals_reached".into(), new.into());
+        }
+        if let Some(mut v) = self.violation() {
+            v["input"] = self.trace().show().into();
+            o.insert("violation".into(), v);
+        }
+        Ok(o.into())
+    }
+
+    /// 바뀐 것만: 값은 [전, 뒤], 배열은 칸마다, 풀은 살아 있는 수
+    fn diff(&self, old: &[i64]) -> Map<String, Value> {
+        const CELLS: usize = 8;
+        let (p, new) = (&self.pr.p, &self.now.mem);
+        let mut o = Map::new();
+        let mut at = STATE as usize;
+        for s in &p.states {
+            if old[at] != new[at] {
+                o.insert(s.name.clone(), json!([p.show(s.ty.kind, old[at]), p.show(s.ty.kind, new[at])]));
+            }
+            at += 1;
+        }
+        for a in p.arrays.iter().filter(|a| !a.konst) {
+            let n = a.init.len();
+            let hit: Vec<usize> = (0..n).filter(|i| old[at + i] != new[at + i]).collect();
+            if !hit.is_empty() {
+                let mut cells: Map<String, Value> = hit.iter().take(CELLS).map(|i| (i.to_string(), json!([p.show(a.ty.kind, old[at + i]), p.show(a.ty.kind, new[at + i])]))).collect();
+                if hit.len() > CELLS {
+                    cells.insert("more".into(), (hit.len() - CELLS).into());
+                }
+                o.insert(a.name.clone(), cells.into());
+            }
+            at += n;
+        }
+        for (d, l) in p.pools.iter().zip(&self.c.pools) {
+            let alive = |m: &[i64]| (0..l.cap).filter(|i| m[(l.base + i * l.stride) as usize] != 0).count();
+            if alive(old) != alive(new) {
+                o.insert(d.name.clone(), json!({ "count": [alive(old), alive(new)] }));
+            }
+        }
+        o
+    }
+}
+
+/// "score=40, mode=Over, board[3]=1" → (메모리 자리, 값, 이름)
+fn places(p: &Program, s: &str) -> Result<Vec<(usize, i64, String)>, String> {
+    let one = |x: &str| -> Result<(usize, i64, String), String> {
+        let (k, v) = x.split_once('=').ok_or(format!("`{x}`: `이름=값` 꼴이어야 함"))?;
+        let (k, v) = (k.trim(), v.trim());
+        let (name, i) = match k.strip_suffix(']').and_then(|k| k.split_once('[')) {
+            Some((n, i)) => (n.trim(), Some(i.trim().parse::<usize>().map_err(|_| format!("`{k}`: 첨자는 수여야 함"))?)),
+            None => (k, None),
+        };
+        let (at, ty) = match (p.states.iter().position(|d| d.name == name), p.arrays.iter().position(|d| !d.konst && d.name == name), i) {
+            (Some(n), _, None) => (STATE as usize + n, p.states[n].ty),
+            (_, Some(n), Some(i)) if i < p.arrays[n].init.len() => {
+                let before: usize = p.arrays[..n].iter().filter(|d| !d.konst).map(|d| d.init.len()).sum();
+                (STATE as usize + p.states.len() + before + i, p.arrays[n].ty)
+            }
+            _ => return Err(format!("`{k}`: 그런 state 나 array 의 칸이 없음")),
+        };
+        let n = match ty.kind {
+            ir::Kind::Bool => ["false", "true"].iter().position(|x| *x == v).map(|x| x as i64),
+            ir::Kind::Enum(e) => p.enums[e].variants.iter().position(|x| x == v.rsplit('.').next().unwrap()).map(|x| x as i64),
+            _ => v.parse().ok().filter(|n| (ty.lo..=ty.hi).contains(n)),
+        };
+        Ok((at, n.ok_or(format!("`{k}` 에 `{v}` 을(를) 넣을 수 없음 (범위나 이름이 맞지 않음)"))?, name.to_string()))
+    };
+    s.split(',').filter(|x| !x.trim().is_empty()).map(one).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Rng;
+
+    /// 시험용 프로젝트 폴더. 끝나면 지운다
+    pub struct Temp(pub PathBuf);
+    impl Temp {
+        pub fn new(tag: &str, src: &str, spec: &str) -> Temp {
+            let t = Temp(std::env::temp_dir().join(format!("moru-{tag}-{}", std::process::id())));
+            t.put("src/game.moru", src);
+            t.put("spec/spec.moru", spec);
+            t
+        }
+        pub fn put(&self, f: &str, text: &str) {
+            let p = self.0.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        pub fn open(&self) -> Session {
+            Session::open(&self.0, Setup::default()).unwrap_or_else(|e| panic!("{e}"))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const GAMES: [(&str, &str, &str); 3] = [
+        ("start", include_str!("../template/src/game.moru"), include_str!("../template/spec/spec.moru")),
+        ("cave", include_str!("../examples/cave/src/game.moru"), include_str!("../examples/cave/spec/spec.moru")),
+        ("bricks", include_str!("../examples/bricks/src/game.moru"), include_str!("../examples/bricks/spec/spec.moru")),
+    ];
+
+    fn random(s: &Session, r: &mut Rng, n: usize) -> Vec<Input> {
+        let mut v = vec![];
+        while v.len() < n {
+            let i = Input { keys: r.below(512) as _, mx: r.below(s.c.w as u64) as _, my: r.below(s.c.h as u64) as _ };
+            v.extend(std::iter::repeat_n(i, 1 + r.below(25) as usize));
+        }
+        v.truncate(n);
+        v
+    }
+
+    /// 되감은 상태는 처음 지나갈 때와 같고, 나누어 가도, 조건을 걸고 가도 한 번에 간 것과 같다.
+    #[test]
+    fn rewinding_is_the_same_as_having_been_there() {
+        for (tag, src, spec) in GAMES {
+            let t = Temp::new(&format!("rewind-{tag}"), src, spec);
+            let mut s = t.open();
+            let mut r = Rng(11);
+            let inputs = random(&s, &mut r, 3000);
+            let mut was = vec![(s.now.mem.clone(), s.now.music, s.reached())];
+            for i in &inputs {
+                assert_eq!(s.step(&[*i], None, &mut |_, _| {}), Stop::End);
+                was.push((s.now.mem.clone(), s.now.music, s.reached()));
+            }
+            let end = s.frames(&[3000])[0].px.clone();
+            for _ in 0..60 {
+                let to = r.below(3001) as u32;
+                s.goto(to).unwrap();
+                assert!((s.now.mem.clone(), s.now.music, s.reached()) == was[to as usize], "{tag} {to}틱");
+            }
+            // 앞으로도 갈 수 있고, 지나온 화면은 지금 자리와 상관없이 같다
+            s.goto(10).unwrap();
+            assert!(s.frames(&[0, 5, 3000])[2].px == end);
+            s.goto(3000).unwrap();
+            assert!(s.frames(&[3000])[0].px == end);
+            assert!(s.goto(3001).is_err() && s.tick() == 3000);
+            // 거짓인 조건을 걸면 검사 코드가 달라도 결과는 같다
+            s.goto(0).unwrap();
+            let never = s.condition("1 == 2").unwrap();
+            assert_eq!(s.step(&inputs, Some(&never), &mut |_, _| {}), Stop::End);
+            assert!(s.now.mem == was[3000].0 && s.now.music == was[3000].1 && s.reached() == was[3000].2);
+            // 되감은 자리에서 가면 옛 앞날은 버린다
+            s.goto(100).unwrap();
+            s.step(&inputs[..5], None, &mut |_, _| {});
+            assert!(s.last() == 105 && s.goto(106).is_err());
+        }
+    }
+
+    const COUNTER: &str = "game \"t\" { screen 64 64 } state { n: int[0 to 50] = 0 hits: int[0 to 9] = 0 }
+        array a[4]: int[0 to 50] = 0
+        sound tick_tock { freq: 300, slide: 0, ms: 50, volume: 40, noise: 0 }
+        system s writes n, hits, a { n += 1  if held(Key.A) { hits = min(hits + 1, 9)  play tick_tock }  a[n % 4] = n }
+        tick { s } draw { rect(n, 0, 1, 1, #ffffff) }";
+
+    /// 조건은 정확히 그 틱에 멈추고, 식이 아닌 것은 게임을 건드리지 않고 거절한다.
+    #[test]
+    fn conditions_stop_on_the_exact_tick() {
+        let t = Temp::new("until", COUNTER, "intent I \"i\" manual goal g for I: reach n == 7 within 60");
+        let mut s = t.open();
+        let go = |s: &mut Session, input: &str, until: Option<&str>| s.play(&Trace::parse(1, input).unwrap(), until, &[], &["hits".into()]);
+        let v = go(&mut s, "_*3, A*2, _*30", Some("n == 9 or hits > 5")).unwrap();
+        assert_eq!((v["tick"].clone(), v["ran"].clone(), v["stopped"].clone()), (9.into(), 9.into(), "until".into()));
+        assert_eq!(v["changed"], json!({ "n": [0, 9], "hits": [0, 2], "a": { "0": [0, 8], "1": [0, 9], "2": [0, 6], "3": [0, 7] } }));
+        assert_eq!(v["log"], json!([{ "tick": 4, "hits": 1 }, { "tick": 5, "hits": 2 }]));
+        assert_eq!(v["sounds"], json!({ "tick_tock": { "times": 2, "at": [4, 5] } }));
+        assert_eq!(v["goals_reached"], json!({ "g": 7 }));
+        for bad in ["", "n ==", "n", "zzz == 1", "held(Key.A)", "n == 1 expect n == 1", "n == 1 } scenario x for I { expect true", "n == 1 } rule q for I: always n >= 0 scenario x for I { expect true", "n == 1 restart"] {
+            assert!(go(&mut s, "_*3", Some(bad)).is_err(), "{bad}");
+            assert_eq!(s.tick(), 9);
+        }
+        // 계산할 수 없는 조건은 그렇다고 말한다
+        let v = go(&mut s, "_*3", Some("a[n - 5] == 1000")).unwrap();
+        assert!(v["stopped"].as_str().unwrap().contains("조건을 계산할 수 없음"), "{v}");
+        // 규칙이 깨지면 그 틱에 멈추고, 다시 일으킬 입력을 준다
+        let v = go(&mut s, "_*60", None).unwrap();
+        assert_eq!((v["stopped"].clone(), v["tick"].clone(), v["violation"]["input"].clone()), ("violation".into(), 51.into(), "_*3, A*2, _*46".into()));
+        assert_eq!(go(&mut s, "_*5", None).unwrap()["ran"], 0);
+        s.goto(50).unwrap();
+        assert!(s.broken.is_none());
+        s.goto(51).unwrap();
+        assert!(s.broken.is_some());
+    }
+
+    /// 플레이한 것은 시나리오와 기록 파일로 남고, 둘 다 같은 곳에 닿는다.
+    #[test]
+    fn play_becomes_a_scenario_and_a_recording() {
+        let (_, src, spec) = GAMES[2];
+        let t = Temp::new("export", src, spec);
+        let mut s = t.open();
+        let inputs = random(&s, &mut Rng(4), 200);
+        s.step(&inputs, None, &mut |_, _| {});
+        let id = s.pr.p.intents[0].id.clone();
+        let lives = s.look(&[]).unwrap().as_object().unwrap().iter().find(|x| x.1.is_i64()).map(|x| format!("{} == {}", x.0, x.1)).unwrap();
+        let text = s.scenario("as_played", &id, &lives).unwrap();
+        assert!(s.scenario("no", &id, &format!("not ({lives})")).is_err());
+        t.put("spec/more.moru", &text);
+        assert!(s.stale());
+        let p = project::open(&t.0).unwrap().unwrap_or_else(|e| panic!("{}", project::diags(&e)));
+        let c = compile(&p.p, true);
+        let i = p.p.scenarios.iter().position(|x| x.name == "as_played").unwrap();
+        assert!(sim::scenario(&p.p, &c, i, &mut vec![false; p.p.rules.len()]).error.is_none());
+        assert_eq!(s.keep("one").unwrap(), "play/one");
+        assert_eq!(p.trace("play/one").unwrap(), s.trace());
+        for bad in ["", "../x", "a/b", "a b", "c:x"] {
+            assert!(s.keep(bad).is_err(), "{bad}");
+        }
+        let odd = Session::open(&t.0, Setup { set: "zzz=1".into(), ..Setup::default() });
+        assert!(odd.is_err());
+    }
+
+    /// 승인된 명세이면 배포판이 만들어지고, 그 안의 게임은 원래와 같다. 아니면 만들지 않는다.
+    #[test]
+    fn building_needs_approval() {
+        let t = Temp::new("build", COUNTER.replace("n += 1", "n = min(n + 1, 50)").as_str(), "intent I \"i\" rule r for I: step n >= old(n)");
+        t.put("runner", "not an exe");
+        let p = project::open(&t.0).unwrap().ok().unwrap();
+        let go = |p: &Project| crate::bundle::build(p, &t.0.join("runner"), &t.0.join("out")).map_err(|e| e.1);
+        assert!(go(&p).err().unwrap().contains("미승인") && !t.0.join("out").exists());
+        p.accept().unwrap();
+        assert!(go(&p).unwrap().ok());
+        let c = crate::bundle::unpack(&std::fs::read(t.0.join("out")).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::to_value(compile(&p.p, false)).unwrap());
+    }
+
+    // ── MCP ──
+
+    use crate::mcp::Server;
+
+    fn call(s: &mut Server, name: &str, args: Value) -> (bool, Value) {
+        let q = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let v = s.answer(&q.to_string()).unwrap();
+        assert!(!v.to_string().contains('\n'), "한 줄이어야 함");
+        let r = &v["result"];
+        (r["isError"] == false, r["content"].clone())
+    }
+    fn said(c: &Value) -> Value {
+        serde_json::from_str(c[0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// 규격의 두 시대에 모두 답하고, 이상한 말에도 죽지 않는다.
+    #[test]
+    fn the_server_speaks_both_protocols_and_survives_nonsense() {
+        let mut s = Server::new("없는 폴더".into());
+        let mut ask = |q: Value| s.answer(&q.to_string());
+        let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28" });
+        let v = ask(json!({ "jsonrpc": "2.0", "id": "d", "method": "server/discover", "params": { "_meta": meta } })).unwrap();
+        assert!(v["id"] == "d" && v["result"]["supportedVersions"] == json!(["2026-07-28"]) && v["result"]["resultType"] == "complete");
+        let v = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": { "_meta": meta } })).unwrap();
+        assert!(v["result"]["ttlMs"].is_i64() && v["result"]["resultType"] == "complete");
+        let v = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } } })).unwrap();
+        assert!(v["error"]["code"] == -32022 && v["error"]["data"]["supported"] == json!(["2026-07-28"]));
+        let v = ask(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
+        assert!(v["id"] == 0 && v["result"]["protocolVersion"] == "2025-06-18" && v["result"].get("resultType").is_none());
+        assert!(ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let v = ask(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).unwrap();
+        let tools: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(tools.contains(&"game_step") && !tools.iter().any(|t| t.contains("accept") || t.contains("approve") || t.contains("build")), "승인은 사람만: {tools:?}");
+        for (line, code) in [("{", -32700), ("[]", -32600), ("3", -32600), ("{\"id\":1}", -32600), ("{\"id\":1,\"method\":\"nope\"}", -32601), ("{\"id\":1,\"method\":\"tools/call\"}", -32602)] {
+            assert_eq!(s.answer(line).unwrap()["error"]["code"], code, "{line}");
+        }
+        for (t, a) in [("game_step", json!({ "input": "_*1" })), ("game_start", json!({})), ("game_step", json!({})), ("game_step", json!([1])), ("game_shot", json!({ "last": "x" })), ("check", json!({ "nope": 1 })), ("art_import", json!({ "file": "x", "name": "y" }))] {
+            assert!(!call(&mut s, t, a.clone()).0, "{t} {a}");
+        }
+    }
+
+    /// AI가 쓰는 차례대로: 켜고, 가고, 보고, 되감고, 고치고, 같은 입력으로 다시.
+    #[test]
+    fn a_game_can_be_played_and_fixed_over_mcp() {
+        let t = Temp::new("mcp", COUNTER, "intent I \"i\" manual goal g for I: reach n == 7 within 60");
+        let mut s = Server::new(t.0.clone());
+        let v = said(&call(&mut s, "game_start", json!({})).1);
+        assert!(v["game"] == "g1" && v["keys"] == json!({ "A": "Z / Space" }) && v["goals"]["g"].as_str().unwrap().contains("n == 7") && v["state"]["n"] == 0, "{v}");
+        let v = said(&call(&mut s, "game_step", json!({ "input": "_*60", "look": ["n"] })).1);
+        assert!(v["stopped"] == "violation" && v["look"]["n"] == 50, "{v}");
+        assert!(!call(&mut s, "game_step", json!({ "input": "_*1" })).0);
+        assert_eq!(said(&call(&mut s, "game_goto", json!({ "tick": 20, "look": ["n"] })).1)["state"], json!({ "n": 20 }));
+        let (ok, c) = call(&mut s, "game_shot", json!({ "last": 3, "every": 5 }));
+        assert!(ok && c[1]["text"].as_str().unwrap().contains("[10, 15, 20]"));
+        // 그림은 진짜 PNG 이고 세 장면이 들어 있다: n 번째 칸의 점이 틱마다 옮겨 간다
+        let b64 = c[0]["data"].as_str().unwrap();
+        let val = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|x| *x == c).unwrap_or(0) as u32;
+        let raw: Vec<u8> = b64.as_bytes().chunks(4).flat_map(|q| (q.iter().fold(0, |n, c| n << 6 | val(*c)) << 8).to_be_bytes()[..3].to_vec()).collect();
+        let i = crate::picture::read(&raw, 4096).unwrap();
+        let by = i.w / (64 * 3 + 8);
+        assert!([10, 15, 20].iter().enumerate().all(|(k, n)| i.px[(k * 68 + n) * by] == [255, 255, 255, 255]));
+        // 고친 코드에서 같은 입력을 다시. 옛 게임은 비교하도록 남는다
+        call(&mut s, "game_goto", json!({ "tick": 51 }));
+        t.put("src/game.moru", &COUNTER.replace("n += 1", "n = min(n + 1, 50)"));
+        let v = said(&call(&mut s, "game_start", json!({ "again": "g1", "input": "A*2" })).1);
+        assert!(v["game"] == "g2" && v["tick"] == 53 && v["state"]["hits"] == 2 && v.get("violation").is_none(), "{v}");
+        assert!(!call(&mut s, "game_state", json!({})).0, "둘이면 골라야 한다");
+        assert!(call(&mut s, "game_state", json!({ "game": "g1" })).0);
+        call(&mut s, "game_goto", json!({ "game": "g1", "tick": 3 }));
+        assert!(said(&call(&mut s, "game_step", json!({ "game": "g1", "input": "_" })).1)["stale"].is_string());
+        for n in 3..=5 {
+            assert_eq!(said(&call(&mut s, "game_start", json!({})).1)["closed"], if n == 5 { json!("g1") } else { Value::Null });
+        }
+        // 너무 긴 것은 돌리기 전에 막는다
+        for input in ["_*4000000000", "_*4000000000, _*4000000000", "", "_*0"] {
+            assert!(!call(&mut s, "game_step", json!({ "game": "g5", "input": input })).0, "{input}");
+        }
+        let v = said(&call(&mut s, "check", json!({ "fast": true })).1);
+        assert!(v["status"] == "PARTIAL" && v.get("trusted").is_none(), "{v}");
+        assert!(call(&mut s, "guide", json!({ "topic": "language" })).1[0]["text"].as_str().unwrap().contains("# Moru 언어"));
+    }
+}

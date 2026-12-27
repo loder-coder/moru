@@ -1094,10 +1094,10 @@ fn template_is_verified() {
 fn packed_games_survive() {
     let p = load(include_str!("../template/src/game.moru"), include_str!("../template/spec/spec.moru")).unwrap_or_else(|e| panic!("{}", crate::project::diags(&e)));
     let c = compile(&p, false);
-    let d = crate::unpack(&crate::pack(b"not an exe".to_vec(), &c)).unwrap();
+    let d = crate::bundle::unpack(&crate::bundle::pack(b"not an exe".to_vec(), &c)).unwrap();
     assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::to_value(&d).unwrap());
     assert!(d.musics.len() == 1 && d.saves[0].name == "best");
-    assert!(crate::unpack(b"not a game").is_none());
+    assert!(crate::bundle::unpack(b"not a game").is_none());
 }
 
 /// 승인은 규칙이 쓰는 이름의 뜻까지 잠근다. 저장되는 값인지 아닌지도 뜻이다.

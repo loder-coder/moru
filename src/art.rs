@@ -16,6 +16,30 @@ pub struct Import<'a> {
     pub replace: bool,
 }
 
+/// 크기, 색, 칸, 배경의 옵션. 명령줄과 MCP 가 같은 이름을 쓴다
+pub fn options(get: &dyn Fn(&str) -> Option<String>) -> Result<(Options, Option<(usize, usize)>), String> {
+    let color = |s: &str| {
+        let h = s.trim().trim_start_matches('#');
+        let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).ok_or(format!("`{s}`: 색은 #rrggbb"))?;
+        Ok::<_, String>([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+    };
+    let size = |s: String| {
+        let v = s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        v.filter(|v: &(usize, usize)| (1..=1024).contains(&v.0) && (1..=1024).contains(&v.1)).ok_or("size 는 32x32 꼴이어야 함 (1024 이하)")
+    };
+    let o = Options {
+        colors: get("colors").map_or(Ok(16), |s| s.parse::<i64>()).map_err(|_| "colors 에는 숫자가 필요합니다")?.clamp(1, 64) as usize,
+        palette: get("palette").map_or(Ok(vec![]), |s| s.split(',').map(color).collect())?,
+        cell: get("cell").map(|s| s.parse()).transpose().map_err(|_| "cell 에는 숫자가 필요합니다")?,
+        key: match get("key").as_deref() {
+            None | Some("auto") => snap::Key::Auto,
+            Some("none") => snap::Key::None,
+            Some(c) => snap::Key::Color(color(c)?),
+        },
+    };
+    Ok((o, get("size").map(size).transpose()?))
+}
+
 pub fn list(dir: &Path) -> Result<Map<String, Value>, String> {
     match std::fs::read_to_string(dir.join(LIST)) {
         Err(_) => Ok(Map::new()),

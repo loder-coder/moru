@@ -49,6 +49,19 @@ impl Trace {
     pub fn inputs(&self) -> impl Iterator<Item = Input> + '_ {
         self.runs.iter().flat_map(|r| std::iter::repeat_n(r.0, r.1 as usize))
     }
+    /// 딱 n틱이 되게 자르거나, 키를 뗀 채로 늘린다
+    pub fn fit(&mut self, n: u32) {
+        let mut left = n;
+        self.runs.retain_mut(|r| {
+            r.1 = r.1.min(left);
+            left -= r.1;
+            r.1 > 0
+        });
+        let last = self.runs.last().map_or(Input::default(), |r| Input { keys: 0, ..r.0 });
+        if left > 0 {
+            self.push(last, left);
+        }
+    }
     /// `Right+A*30, _*5, Click@100:50*1` 꼴
     pub fn show(&self) -> String {
         let one = |(i, n): &(Input, u32)| {

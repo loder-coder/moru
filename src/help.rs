@@ -37,7 +37,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
     ("A01", "assume 이 실행에서 거짓이 됨", "assume 을 지우고 실제 조건문으로 바꾼다"),
     ("S01", "scenario 의 expect 가 거짓", "counterexample.state 가 그때의 실제 상태다"),
     ("S02", "scenario 도중 검사가 실패함", "reproduced.input 으로 다시 볼 수 있다"),
-    ("G01", "goal 에 닿는 입력을 찾지 못함", "정말 닿을 수 없거나(밸런스/버그), 탐색이 길을 못 찾은 것이다. `toward 식` 은 점수가 오를 때만이 아니라 **그 사이에도 조금씩** 커져야 한다. 예: `toward score * 100 - abs(x - apple_x) - abs(y - apple_y)`. 그래도 안 되면 짧은 scenario 로 직접 보인다"),
+    ("G01", "goal 에 닿는 입력을 찾지 못함", "정말 닿을 수 없거나(밸런스/버그), 탐색이 길을 못 찾은 것이다. 시간으로 끊으므로 컴퓨터가 바쁘면 덜 찾는다. `toward 식` 은 점수가 오를 때만이 아니라 **그 사이에도 조금씩** 커져야 한다. 예: `toward score * 100 - abs(x - apple_x) - abs(y - apple_y)`. 그래도 안 되면 짧은 scenario 로 직접 보인다"),
     ("I01", "검증 수단이 없는 intent", "rule/goal/scenario 를 연결한다. 기계가 판단할 수 없는 것(재미, 느낌)만 manual 로 둔다"),
     ("L01", "승인된 명세가 바뀜", "사람이 `moru contract` 로 확인하고 `moru accept` 를 실행한다. AI 가 대신 실행하지 않는다"),
     ("W01", "규칙의 전제가 한 번도 참이 아니었음", "`A implies B` 에서 A 가 일어난 적이 없다. 규칙이 공허하거나 오타일 수 있다"),

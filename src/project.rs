@@ -14,6 +14,7 @@ pub struct Project {
     pub dir: PathBuf,
     pub src: Sources,
     pub p: Program,
+    pub art: crate::check::Art,
 }
 
 fn files(dir: &Path) -> Result<Vec<(String, String, bool)>, String> {
@@ -34,8 +35,9 @@ fn files(dir: &Path) -> Result<Vec<(String, String, bool)>, String> {
 }
 
 pub fn open(dir: &Path) -> Result<Result<Project, Vec<Diag>>, String> {
-    let (src, p) = crate::check::load(&files(dir)?, &crate::picture::folder(&dir.join("art")));
-    Ok(p.map(|p| Project { dir: dir.into(), src, p }))
+    let art = crate::picture::folder(&dir.join("art"));
+    let (src, p) = crate::check::load(&files(dir)?, &art);
+    Ok(p.map(|p| Project { dir: dir.into(), src, p, art }))
 }
 
 // ── 명세 잠금 ──
@@ -93,9 +95,10 @@ impl Project {
         Trace::parse(seed.strip_prefix("seed ")?.trim().parse().ok()?, rest.trim()).ok()
     }
 
-    fn save_trace(&self, goal: &str, t: &Trace) {
-        let _ = std::fs::create_dir_all(self.dir.join("proof"));
-        let _ = std::fs::write(self.dir.join("proof").join(format!("{goal}.trace")), format!("seed {}\n{}\n", t.seed, t.show()));
+    pub fn save_trace(&self, goal: &str, t: &Trace) -> std::io::Result<()> {
+        let to = self.dir.join("proof").join(format!("{goal}.trace"));
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::write(to, format!("seed {}\n{}\n", t.seed, t.show()))
     }
 
     /// 모든 assume: 증명 없이 믿는 것
@@ -159,6 +162,9 @@ pub const TRUSTED: &[&str] = &[
 /// 틱당 이보다 많은 명령은 60fps가 어려울 수 있다
 const BUDGET: u64 = 3_000_000;
 
+/// 목표 하나를 찾는 시간. 컴퓨터가 바쁘면 같은 시간에 덜 찾는다. 찾은 기록은 저장되어 다음부터는 바로 확인한다
+const SEARCH: Duration = Duration::from_secs(30);
+
 pub fn verify(pr: &Project, level: Level) -> Verdict {
     let t0 = Instant::now();
     let p = &pr.p;
@@ -191,14 +197,14 @@ pub fn verify(pr: &Project, level: Level) -> Verdict {
                 continue;
             }
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
-            let effort = sim::Effort { time: Duration::from_secs(30), ticks: u64::MAX, threads };
+            let effort = sim::Effort { time: SEARCH, ticks: u64::MAX, threads };
             let r = sim::search(p, &c, g, effort, old.as_ref());
             let stopped = r.broken.is_some();
             found.extend(r.broken);
             // 찾은 기록도 검사기(replay)를 통과해야 증거다
             match r.trace.and_then(|t| sim::replay(&c, g, d.within, &t, &mut seen).map(|n| (n, t))) {
                 Some((n, t)) => {
-                    pr.save_trace(&d.name, &t);
+                    let _ = pr.save_trace(&d.name, &t);
                     goals.push((d.name.clone(), Some(n), false));
                 }
                 None => {
@@ -207,7 +213,7 @@ pub fn verify(pr: &Project, level: Level) -> Verdict {
                         format!("goal `{}`: 탐색이 다른 위반에 막혀 멈춤. 그 위반부터 고친다", d.name)
                     } else {
                         let near = r.near.map_or(String::new(), |(a, b)| format!(", toward 는 {a} 에서 시작해 {b} 까지 감"));
-                        format!("goal `{}`: {}틱 안에 닿는 입력을 찾지 못함 ({}틱 탐색{near})", d.name, d.within, r.ticks)
+                        format!("goal `{}`: {}틱 안에 닿는 입력을 {}초 동안 찾지 못함 ({}틱 탐색{near})", d.name, d.within, SEARCH.as_secs(), r.ticks)
                     };
                     errors.push(Diag::new("G01", d.loc, m).hint(crate::help::hint("G01")));
                 }

@@ -1,0 +1,32 @@
+intent SOLID "땅속에 끼지 않는다"
+rule never_in_ground for SOLID: always free(x, y)
+
+intent JUMP "땅에 섰을 때만 뛸 수 있다"
+rule jump_from_ground for JUMP: step vy < old(vy) and vy < 0 implies old(ground)
+scenario jump_and_land for JUMP {
+  wait 5
+  expect ground and y == 82
+  press Key.A
+  wait 10
+  expect not ground and y < 60
+  wait 60
+  expect ground and y == 82
+}
+
+intent PLATFORM "발판은 아래에서 뚫고 올라가 위에 설 수 있다"
+scenario up_through for PLATFORM {
+  hold Key.Right for 60
+  expect x == 84
+  press Key.A
+  wait 70
+  expect ground and y == 5 * T - HH
+}
+
+intent PIT "구덩이에 떨어지면 처음부터 다시 한다"
+scenario falls_in for PIT {
+  hold Key.Right for 260
+  expect falls > 0
+}
+
+intent CLEAR "깃발까지 갈 수 있다"
+goal can_clear for CLEAR: reach mode == Mode.Clear within 7200 toward x

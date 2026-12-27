@@ -52,9 +52,9 @@ PLANTS = [
 
 base = open(os.path.join(src, "src/vc.rs"), encoding="utf-8").read()
 os.makedirs(work, exist_ok=True)
-for d in ["src", "assets", "template", "skill", "docs", "examples"]:
+for d in ["src", "assets", "template", "skill", "docs", "examples", "genres", "tests"]:
     shutil.copytree(os.path.join(src, d), os.path.join(work, d), dirs_exist_ok=True)
-for f in ["Cargo.toml", "Cargo.lock"]:
+for f in ["Cargo.toml", "Cargo.lock", "THIRD_PARTY_NOTICES.md"]:
     shutil.copy(os.path.join(src, f), work)
 
 want = sys.argv[1:]

@@ -1,6 +1,18 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
+    "allow": [
+      "mcp__moru__game_start",
+      "mcp__moru__game_step",
+      "mcp__moru__game_state",
+      "mcp__moru__game_shot",
+      "mcp__moru__game_goto",
+      "mcp__moru__game_save_trace",
+      "mcp__moru__check",
+      "mcp__moru__explain",
+      "mcp__moru__guide",
+      "mcp__moru__art_check"
+    ],
     "deny": [
       "Bash(moru accept *)",
       "Bash(*moru* accept*)",

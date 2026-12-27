@@ -1,0 +1,28 @@
+//! moru 엔진: 언어, 검증기, 실행기, 켜 둔 게임, 그림 정리.
+//! 명령줄(main.rs), MCP 서버(mcp.rs), 앞으로의 Studio 가 모두 이 라이브러리를 부른다.
+
+pub mod art;
+pub mod audit;
+pub mod bundle;
+pub mod check;
+pub mod code;
+pub mod diag;
+pub mod help;
+pub mod ir;
+pub mod kernel;
+pub mod mcp;
+pub mod picture;
+pub mod play;
+pub mod project;
+pub mod render;
+pub mod scaffold;
+pub mod session;
+pub mod sim;
+pub mod snap;
+pub mod solver;
+pub mod syntax;
+pub mod vc;
+pub mod vm;
+
+#[cfg(test)]
+mod tests;

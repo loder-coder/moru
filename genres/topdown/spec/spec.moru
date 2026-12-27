@@ -1,0 +1,21 @@
+intent SOLID "주인공도 적도 바위와 나무 속에 들어가지 않는다"
+rule hero_is_free for SOLID: always free(x, y)
+rule foes_are_free for SOLID: each f in foes: free(f.x, f.y)
+
+intent LIFE "체력이 0이 되면 끝난다. 한 번 맞으면 잠깐 무적이다"
+rule dead_is_over for LIFE: always hp == 0 implies mode == Mode.Over
+rule one_at_a_time for LIFE: step hp >= old(hp) - 1 and (hp < old(hp) implies old(safe) == 0)
+
+intent WIN "적을 모두 쓰러뜨리면 이긴다"
+rule win_means_clear for WIN: always mode == Mode.Win implies count(foes) == 0
+goal can_win for WIN: reach mode == Mode.Win within 7200 toward 100 - 20 * sum(f in foes: f.hp)
+
+intent WALK "걸으면 그 방향을 보고, 멈추면 선 그림으로 돌아온다"
+scenario walks for WALK {
+  hold Key.Right for 20
+  expect x == 120 and dir == Dir.Right and step > 0
+  hold Key.Up for 5
+  expect y == 115 and dir == Dir.Up
+  wait 1
+  expect step == 0 and dir == Dir.Up
+}

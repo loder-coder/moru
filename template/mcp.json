@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "moru": { "command": "moru", "args": ["mcp"] }
+  }
+}

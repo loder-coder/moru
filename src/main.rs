@@ -1,29 +1,9 @@
 //! moru: AI가 쓰고, 기계가 검수하고, 사람은 의도만 확인하는 2D 게임 언어.
 
-mod art;
-mod audit;
-mod check;
-mod code;
-mod diag;
-mod help;
-mod ir;
-mod kernel;
-mod picture;
-mod play;
-mod project;
-mod render;
-mod sim;
-mod snap;
-mod solver;
-mod syntax;
-mod vc;
-mod vm;
-
-#[cfg(test)]
-mod tests;
-
+use moru::*;
 use project::{Level, Lock, Project};
 use serde_json::json;
+use session::{Session, Setup};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
@@ -45,8 +25,10 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
   moru sim [폴더]              창 없이 실행하고 상태를 JSON으로 출력
   moru shot [폴더] [-o x.png]  창 없이 실행하고 화면을 저장
         --input \"Start*1, Right+A*30, _*10, Click@50:60*1\"
+        --until \"gems == 5\"    조건이 참이 되면 멈춘다
         --replay <goal>  --tick <n>  --seed <n>  --save \"best=10\"
         --set \"mode=Over, score=40, board[3]=1\"   시작한 뒤 값을 바꾸고 이어 간다
+  moru mcp [폴더]              AI 도구가 게임을 켜 둔 채 보고 조작하게 하는 MCP 서버
   moru art                     art/ 의 그림을 검사하고 출처 기록을 확인
   moru art <그림.png>          만들어 온 그림을 진짜 도트로 고쳐 art/ 에 넣기
         -o 이름  --size 32x32  --colors 16  --palette \"#1a1c2c,#f4f4f4\"  --cell 8.5
@@ -93,7 +75,7 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
         };
         let value = match k {
             "json" | "fast" | "all" | "replace" => String::new(),
-            "o" | "input" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -118,7 +100,7 @@ fn open(a: &Args) -> Project {
 }
 
 fn main() {
-    if let Some(c) = payload() {
+    if let Some(c) = bundle::payload() {
         if let Err(e) = play::play(&c, "", None, play::save_path(&c.title)) {
             die(&e);
         }
@@ -161,6 +143,7 @@ fn main() {
         "accept" => accept(&a),
         "audit" => run_audit(&a),
         "sim" | "shot" => simulate(&a, cmd == "shot"),
+        "mcp" => mcp::serve(a.dir()),
         "art" => art_command(&a),
         "licenses" => println!("{}\n\n{}\n\n{}", include_str!("../THIRD_PARTY_NOTICES.md"), include_str!("../assets/OFL.txt"), include_str!("../assets/CRATES.txt")),
         "explain" => {
@@ -185,25 +168,7 @@ fn art_command(a: &Args) {
         }
         return println!("그림 {}개, 손볼 곳 {}개", all.len(), all.iter().map(|x| x.2.len()).sum::<usize>());
     };
-    let color = |s: &str| {
-        let h = s.trim().trim_start_matches('#');
-        let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).unwrap_or_else(|| die(&format!("`{s}`: 색은 #rrggbb")));
-        [(n >> 16) as u8, (n >> 8) as u8, n as u8]
-    };
-    let size = a.get("size").map(|s| {
-        let v = s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
-        v.filter(|v: &(usize, usize)| (1..=1024).contains(&v.0) && (1..=1024).contains(&v.1)).unwrap_or_else(|| die("--size 32x32 꼴이어야 함 (1024 이하)"))
-    });
-    let o = snap::Options {
-        colors: a.num("colors", 16).clamp(1, 64) as usize,
-        palette: a.get("palette").map_or(vec![], |s| s.split(',').map(color).collect()),
-        cell: a.get("cell").map(|s| s.parse().unwrap_or_else(|_| die("--cell 에는 숫자가 필요합니다"))),
-        key: match a.get("key") {
-            None | Some("auto") => snap::Key::Auto,
-            Some("none") => snap::Key::None,
-            Some(c) => snap::Key::Color(color(c)),
-        },
-    };
+    let (o, size) = art::options(&|k| a.get(k).map(String::from)).unwrap_or_else(|e| die(&e));
     let path = Path::new(from);
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let file = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -220,28 +185,7 @@ fn art_command(a: &Args) {
 
 fn new(a: &Args) {
     let Some(name) = a.pos.first() else { die("moru new <폴더>") };
-    let dir = Path::new(name);
-    if dir.exists() && dir.read_dir().is_ok_and(|mut d| d.next().is_some()) {
-        die(&format!("{name} 이(가) 비어 있지 않습니다"));
-    }
-    let files = [
-        ("src/game.moru", include_str!("../template/src/game.moru")),
-        ("spec/spec.moru", include_str!("../template/spec/spec.moru")),
-        ("AGENTS.md", include_str!("../template/AGENTS.md")),
-        ("CLAUDE.md", include_str!("../template/CLAUDE.md")),
-        (".gitignore", include_str!("../template/gitignore")),
-        (".claude/settings.json", include_str!("../template/.claude/settings.json")),
-        (".claude/skills/moru/SKILL.md", include_str!("../skill/SKILL.md")),
-        (".claude/skills/moru/LANGUAGE.md", include_str!("../docs/LANGUAGE.md")),
-    ];
-    for (f, text) in files {
-        let path = dir.join(f);
-        let done = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, text));
-        done.unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
-    }
-    // 승인된 명세가 언제 어떻게 바뀌었는지 남도록 저장소로 시작한다. git이 없거나 이미 저장소 안이면 그대로 둔다
-    let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(dir).output().is_ok_and(|o| o.status.success());
-    let repo = !git(&["rev-parse", "--is-inside-work-tree"]) && git(&["init", "-q"]);
+    let repo = scaffold::create(Path::new(name)).unwrap_or_else(|e| die(&e));
     println!("{name} 을(를) 만들었습니다{}. 지금은 견본 게임이 들어 있습니다.\n", if repo { " (git 저장소 포함)" } else { "" });
     println!("  cd \"{name}\"\n  moru run        견본을 해 본다\n  claude          만들고 싶은 게임을 말한다. 견본은 새 게임으로 바뀐다");
 }
@@ -320,130 +264,44 @@ fn run_audit(a: &Args) {
     }
 }
 
-/// "score=40, mode=Over, board[3]=1" → (메모리 자리, 값, 이름)
-fn places(p: &ir::Program, s: &str) -> Vec<(usize, i64, String)> {
-    let one = |x: &str| -> Result<(usize, i64, String), String> {
-        let (k, v) = x.split_once('=').ok_or(format!("`{x}`: `이름=값` 꼴이어야 함"))?;
-        let (k, v) = (k.trim(), v.trim());
-        let (name, i) = match k.strip_suffix(']').and_then(|k| k.split_once('[')) {
-            Some((n, i)) => (n.trim(), Some(i.trim().parse::<usize>().map_err(|_| format!("`{k}`: 첨자는 수여야 함"))?)),
-            None => (k, None),
-        };
-        let (at, ty) = match (p.states.iter().position(|d| d.name == name), p.arrays.iter().position(|d| !d.konst && d.name == name), i) {
-            (Some(n), _, None) => (code::STATE as usize + n, p.states[n].ty),
-            (_, Some(n), Some(i)) if i < p.arrays[n].init.len() => {
-                let before: usize = p.arrays[..n].iter().filter(|d| !d.konst).map(|d| d.init.len()).sum();
-                (code::STATE as usize + p.states.len() + before + i, p.arrays[n].ty)
-            }
-            _ => return Err(format!("`{k}`: 그런 state 나 array 의 칸이 없음")),
-        };
-        let n = match ty.kind {
-            ir::Kind::Bool => ["false", "true"].iter().position(|x| *x == v).map(|x| x as i64),
-            ir::Kind::Enum(e) => p.enums[e].variants.iter().position(|x| x == v.rsplit('.').next().unwrap()).map(|x| x as i64),
-            _ => v.parse().ok().filter(|n| (ty.lo..=ty.hi).contains(n)),
-        };
-        Ok((at, n.ok_or(format!("`{k}` 에 `{v}` 을(를) 넣을 수 없음 (범위나 이름이 맞지 않음)"))?, name.to_string()))
-    };
-    s.split(',').map(|x| one(x).unwrap_or_else(|e| die(&e))).collect()
-}
-
 fn simulate(a: &Args, shot: bool) {
     let p = open(a);
-    let c = code::compile(&p.p, true);
     let mut t = match a.get("replay") {
         Some(g) => p.trace(g).unwrap_or_else(|| die(&format!("proof/{g}.trace 가 없습니다"))),
         None => sim::Trace::parse(a.num("seed", 1), a.get("input").unwrap_or("")).unwrap_or_else(|e| die(&e)),
     };
-    if let Some(n) = a.get("tick") {
-        let n: u32 = n.parse().unwrap_or_else(|_| die("--tick 에는 숫자가 필요합니다"));
-        let last = t.runs.last().map_or(vm::Input::default(), |r| vm::Input { keys: 0, ..r.0 });
-        let have = t.len();
-        if have < n {
-            t.push(last, n - have);
-        }
-        let all: Vec<_> = t.inputs().take(n as usize).collect();
-        t.runs.clear();
-        all.into_iter().for_each(|i| t.push(i, 1));
+    if a.has("tick") {
+        t.fit(a.num("tick", 0).clamp(0, u32::MAX as i64) as u32);
     }
-    let mut m = vm::Vm::new(&c, t.seed, true);
-    if let Some(s) = a.get("save") {
-        for (at, v, name) in places(&p.p, s) {
-            if !p.p.states.iter().any(|d| d.saved && d.name == name) {
-                die(&format!("`{name}` 은(는) save 에 있는 값이 아님"));
-            }
-            m.load(&[(name, v)]);
-            debug_assert_eq!(m.mem[at], v);
-        }
-    }
-    let mut bad = m.begin().err();
-    if let Some(s) = a.get("set") {
-        places(&p.p, s).into_iter().for_each(|(at, v, _)| m.mem[at] = v);
-    }
-    let mut n = 0;
-    for i in t.inputs() {
-        if bad.is_some() {
-            break;
-        }
-        bad = m.tick(i).err();
-        n += 1;
-    }
-    let mut out = json!({ "tick": n, "music": m.music.map(|i| &c.musics[i as usize].name), "state": sim::dump(&p.p, &c, &m.mem) });
-    if let Some(v) = &bad {
-        out["violation"] = json!({ "code": v.code, "what": v.what, "unit": v.unit, "at": p.src.at(v.loc) });
+    let text = |k| a.get(k).unwrap_or("").to_string();
+    let mut s = Session::of(p, Setup { seed: t.seed, save: text("save"), set: text("set") }).unwrap_or_else(|e| die(&e));
+    let until = a.get("until").map(|u| s.condition(u).unwrap_or_else(|e| die(&e)));
+    s.step(&t.inputs().collect::<Vec<_>>(), until.as_ref(), &mut |_, _| {});
+    let mut out = json!({ "tick": s.tick(), "music": s.music(), "state": s.look(&[]).unwrap() });
+    if let Some(v) = s.violation() {
+        out["violation"] = v;
     }
     if shot {
-        let mut cv = render::Canvas::new(c.w, c.h);
-        let _ = m.draw(&mut cv);
         let file = a.get("o").unwrap_or("shot.png");
-        std::fs::write(file, cv.png(2)).unwrap_or_else(|e| die(&format!("{file}: {e}")));
+        std::fs::write(file, s.frames(&[s.tick()])[0].png(2)).unwrap_or_else(|e| die(&format!("{file}: {e}")));
         out["image"] = file.into();
     }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
-    exit(bad.is_some() as i32);
-}
-
-// ── 배포판: 실행기 뒤에 바이트코드를 붙인 파일 하나 ──
-
-const MAGIC: &[u8; 8] = b"MORUGAME";
-
-fn payload() -> Option<code::Code> {
-    unpack(&std::fs::read(std::env::current_exe().ok()?).ok()?)
-}
-
-fn unpack(b: &[u8]) -> Option<code::Code> {
-    let rest = b.strip_suffix(MAGIC)?;
-    let (rest, len) = rest.split_at(rest.len() - 8);
-    let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
-    serde_json::from_slice(&rest[rest.len() - len..]).ok()
-}
-
-fn pack(mut exe: Vec<u8>, code: &code::Code) -> Vec<u8> {
-    // 콘솔 창이 뜨지 않도록 PE 서브시스템을 GUI(2)로 바꾼다
-    if exe.starts_with(b"MZ") {
-        let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
-        exe[pe + 4 + 20 + 68] = 2;
-    }
-    let code = serde_json::to_vec(code).unwrap();
-    exe.extend(&code);
-    exe.extend((code.len() as u64).to_le_bytes());
-    exe.extend(MAGIC);
-    exe
+    exit(s.broken.is_some() as i32);
 }
 
 fn build(a: &Args) {
     let p = open(a);
-    let v = project::verify(&p, Level::Full);
-    v.save(&p);
-    if !v.ok() {
-        print!("{}", v.text(&p.p));
-        die("\n검수를 통과하지 않은 게임은 배포판을 만들지 않습니다.");
-    }
-    if v.locked != "승인됨" {
-        v.changes.iter().for_each(|c| println!("  {c}"));
-        die(&format!("명세가 {} 상태입니다. 사람이 `moru contract` 로 확인하고 `moru accept` 를 실행해야 합니다.", v.locked));
-    }
-    let exe = pack(std::fs::read(std::env::current_exe().unwrap()).unwrap(), &code::compile(&p.p, false));
     let name = a.get("o").map_or_else(|| p.dir.join("game.exe"), PathBuf::from);
-    std::fs::write(&name, exe).unwrap_or_else(|e| die(&format!("{}: {e}", name.display())));
-    println!("{} ({}) — 증명 {}/{}", name.display(), v.status, v.proved(), v.obls.len());
+    match bundle::build(&p, &std::env::current_exe().unwrap(), &name) {
+        Ok(v) => println!("{} ({}) — 증명 {}/{}", name.display(), v.status, v.proved(), v.obls.len()),
+        Err((v, why)) => {
+            if !v.ok() {
+                print!("{}", v.text(&p.p));
+                die(&format!("\n{why}"));
+            }
+            v.changes.iter().for_each(|c| println!("  {c}"));
+            die(&why)
+        }
+    }
 }

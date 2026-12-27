@@ -1,0 +1,18 @@
+intent SOLID "기둥 속에 들어가지 않는다"
+rule never_in_pillar for SOLID: always free(x, y)
+
+intent WIN "보석 셋을 모두 찾으면 이긴다"
+rule win_means_all for WIN: always mode == Mode.Win implies count(gems) == 0
+goal can_win for WIN: reach mode == Mode.Win within 7200 toward 0 - count(gems) * 1000 - sum(g in gems: abs(g.x - x) + abs(g.y - y))
+
+intent MOVE "화면의 위는 월드의 비스듬한 방향이고, 기둥을 만나면 미끄러진다"
+scenario screen_up_is_diagonal for MOVE {
+  hold Key.Up for 3
+  expect x == 33 and y == 33 and back
+  hold Key.Right for 10
+  expect x == 43 and y == 23 and not left
+}
+scenario slides_along for MOVE {
+  hold Key.Up for 20
+  expect x == 16 and y == 32
+}

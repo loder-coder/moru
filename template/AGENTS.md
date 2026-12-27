@@ -12,4 +12,6 @@
 
 `proof/*.trace` 와 `spec.lock` 은 저장소에 함께 커밋한다. 승인된 명세가 언제 무엇이 바뀌었는지가 거기 남는다.
 
+게임을 켜 둔 채 보고 조작하는 도구는 `.mcp.json` 의 `moru` 서버에 있다(`game_start`, `game_step`, `game_shot` ..). 연결되지 않았으면 `moru sim` 과 `moru shot` 을 쓴다.
+
 끝났다고 말하기 전에 `moru check` 가 0으로 끝나야 한다.
