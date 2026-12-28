@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Moru Studio",
+  "version": "0.1.0",
+  "identifier": "io.github.loder-coder.moru-studio",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; form-action 'none'; base-uri 'none'",
+      "freezePrototype": true
+    }
+  },
+  "bundle": { "active": false }
+}

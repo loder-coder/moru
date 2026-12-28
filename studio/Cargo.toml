@@ -1,0 +1,38 @@
+# 엔진과 따로 선 크레이트다. 명령줄(moru)을 짓거나 설치할 때 Tauri 를 함께 받지 않게 한다 (docs/ADR/0029)
+[package]
+name = "moru-studio"
+version = "0.1.0"
+edition = "2021"
+description = "moru 게임을 창에서 열고 돌려 보는 데스크톱 프로그램"
+publish = false
+
+[lib]
+name = "studio"
+
+[dependencies]
+moru = { path = ".." }
+rfd = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# custom-protocol: 화면의 파일을 실행 파일 안에 넣는다. 개발 서버도 Node 도 쓰지 않는다
+tauri = { version = "2.13", features = ["custom-protocol"] }
+
+[build-dependencies]
+tauri-build = "2.8"
+
+# 미리보기를 나르는 방법을 견주는 측정에만 쓴다. 판은 tauri 가 쓰는 것과 같아야 한다
+[target.'cfg(windows)'.dev-dependencies]
+minifb = "0.28"
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[[bench]]
+name = "preview"
+harness = false
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.dev]
+opt-level = 1

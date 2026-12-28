@@ -1,0 +1,131 @@
+// 미리보기를 재는 게임 (docs/STUDIO_ARCHITECTURE.md). 480x270 을 두 겹으로 덮고, 틱마다 모든 점이 움직인다.
+// 왼쪽 위의 네모는 A 를 누르고 있는 동안 하얗고, 그 옆과 맨 아래의 열 칸은 틱의 이진수다. 바탕 화면에서 이것을 읽어
+// 어느 틱이 언제 정말로 화면에 나왔는지, 위아래가 다른 틱인 찢어진 장은 없는지, 키를 누른 뒤 얼마 만에 바뀌는지를 잰다.
+
+game "미리보기 재기" { screen 480 270  scale 2  fps 60 }
+
+map level {
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+  "T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T..."
+  ".....T.....T.....T.....T.....T.....T.....T.....T.....T.....T...."
+  "....T.....T.....T.....T.....T.....T.....T.....T.....T.....T....."
+  "...T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T"
+  "..T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T."
+  ".T.....T.....T.....T.....T.....T.....T.....T.....T.....T.....T.."
+}
+
+sprite grass { "LGGGGGGGGGGLGGGG" "GGLGGGGGGGGGGLGG" "GGGGLGGGGGGGGGGL" "GGGGGGLGGGGGGGGG" "GGGGGGGGLGGGGGGG" "GGGGGGGGGGLGGGGG" "GLGGGGGGGGGGLGGG" "GGGLGGGGGGGGGGLG" "GGGGGLGGGGGGGGGG" "GGGGGGGLGGGGGGGG" "GGGGGGGGGLGGGGGG" "LGGGGGGGGGGLGGGG" "GGLGGGGGGGGGGLGG" "GGGGLGGGGGGGGGGL" "GGGGGGLGGGGGGGGG" "GGGGGGGGLGGGGGGG" }
+sprite moss { "GTTTTTTTTTTTTGTT" "TTGTTTTTTTTTTTTG" "TTTTGTTTTTTTTTTT" "TTTTTTGTTTTTTTTT" "TTTTTTTTGTTTTTTT" "TTTTTTTTTTGTTTTT" "TTTTTTTTTTTTGTTT" "TGTTTTTTTTTTTTGT" "TTTGTTTTTTTTTTTT" "TTTTTGTTTTTTTTTT" "TTTTTTTGTTTTTTTT" "TTTTTTTTTGTTTTTT" "TTTTTTTTTTTGTTTT" "GTTTTTTTTTTTTGTT" "TTGTTTTTTTTTTTTG" "TTTTGTTTTTTTTTTT" }
+sprite tree { "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "UUUUUUUUUUUUUUUU" "......UUUUU....." "......UUUUU....." "......UUUUU....." "......UUUUU....." "......UUUUU....." "......UUUUU....." "......UUUUU....." "......UUUUU....." }
+sprite man0 { "........R......." ".......RRR......" "......RRRRR....." ".....RRRRRRR...." "....RRRRRRRRR..." "...RRRRRRRRRRR.." "..RRRRRRRRRRRRR." ".RRRRRRRRRRRRRRR" "RRRRRRRRRRRRRRRR" ".RRRRRRRRRRRRRRR" "..RRRRRRRRRRRRR." "...RRRRRRRRRRR.." "....RRRRRRRRR..." ".....RRRRRRR...." "......RRRRR....." ".......RRR......" }
+sprite man1 { ".......OOO......" "......OOOOO....." ".....OOOOOOO...." "....OOOOOOOOO..." "...OOOOOOOOOOO.." "..OOOOOOOOOOOOO." ".OOOOOOOOOOOOOOO" "OOOOOOOOOOOOOOOO" ".OOOOOOOOOOOOOOO" "..OOOOOOOOOOOOO." "...OOOOOOOOOOO.." "....OOOOOOOOO..." ".....OOOOOOO...." "......OOOOO....." ".......OOO......" "........O......." }
+
+anim walk { right = [man0, man1] every 8  left = flip right }
+tiles ground = level size 16 { '.', 'T' = [grass, moss] }
+tiles trees = level size 16 { 'T' = tree }
+
+state {
+  born: bool = false
+  x: int[0 to 1024] = 300
+  y: int[0 to 768] = 200
+  t: int[0 to 1000000] = 0
+}
+
+pool ones[200] { x: int[0 to 1024]  y: int[0 to 768]  look: walk }
+
+camera view { follow: (x, y)  bounds: (0, 0, 1024, 768) }
+
+system birth when not born writes born, ones, random {
+  born = true
+  for i in 1 to 200 {
+    spawn ones { x: clamp(x + rand(-230 to 230), 0, 1024), y: clamp(y + rand(-120 to 120), 0, 768), look: if i % 2 == 0 then walk.left else walk.right } else { }
+  }
+}
+
+system go writes x, y, t, ones {
+  t = min(t + 1, 1000000)
+  let dx = if t / 400 % 2 == 0 then 1 else -1
+  let dy = if t / 300 % 2 == 0 then 1 else -1
+  x = clamp(x + dx, 0, 1024)
+  y = clamp(y + dy, 0, 768)
+  for o in ones {
+    o.x = clamp(o.x + dx, 0, 1024)
+    o.y = clamp(o.y + dy, 0, 768)
+  }
+}
+
+tick { birth go }
+
+draw {
+  background(#black)
+  in view {
+    tiles(ground)
+    sorted {
+      tiles(trees)
+      for o in ones { image(o.look, o.x - 8, o.y - 16) }
+    }
+  }
+  rect(0, 0, 16, 16, if held(Key.A) then #white else #black)
+  rect(16, 0, 8, 16, if t / 1 % 2 == 1 then #white else #black)
+  rect(16, 254, 8, 16, if t / 1 % 2 == 1 then #white else #black)
+  rect(24, 0, 8, 16, if t / 2 % 2 == 1 then #white else #black)
+  rect(24, 254, 8, 16, if t / 2 % 2 == 1 then #white else #black)
+  rect(32, 0, 8, 16, if t / 4 % 2 == 1 then #white else #black)
+  rect(32, 254, 8, 16, if t / 4 % 2 == 1 then #white else #black)
+  rect(40, 0, 8, 16, if t / 8 % 2 == 1 then #white else #black)
+  rect(40, 254, 8, 16, if t / 8 % 2 == 1 then #white else #black)
+  rect(48, 0, 8, 16, if t / 16 % 2 == 1 then #white else #black)
+  rect(48, 254, 8, 16, if t / 16 % 2 == 1 then #white else #black)
+  rect(56, 0, 8, 16, if t / 32 % 2 == 1 then #white else #black)
+  rect(56, 254, 8, 16, if t / 32 % 2 == 1 then #white else #black)
+  rect(64, 0, 8, 16, if t / 64 % 2 == 1 then #white else #black)
+  rect(64, 254, 8, 16, if t / 64 % 2 == 1 then #white else #black)
+  rect(72, 0, 8, 16, if t / 128 % 2 == 1 then #white else #black)
+  rect(72, 254, 8, 16, if t / 128 % 2 == 1 then #white else #black)
+  rect(80, 0, 8, 16, if t / 256 % 2 == 1 then #white else #black)
+  rect(80, 254, 8, 16, if t / 256 % 2 == 1 then #white else #black)
+  rect(88, 0, 8, 16, if t / 512 % 2 == 1 then #white else #black)
+  rect(88, 254, 8, 16, if t / 512 % 2 == 1 then #white else #black)
+  text(100, 2, #white, "{t}")
+}

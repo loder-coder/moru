@@ -1,4 +1,5 @@
 //! 창에서 플레이: 고정 틱, 키보드·마우스·게임패드, 소리와 음악, 저장.
+//! 저장 파일, 게임패드, 소리 장치는 Studio 의 미리보기도 함께 쓴다.
 
 use crate::code::Code;
 use crate::render::Canvas;
@@ -78,24 +79,27 @@ pub fn play(c: &Code, badge: &str, trace: Option<Trace>, save: PathBuf) -> Resul
     Ok(())
 }
 
+/// 저장 파일의 크기
+const SAVE: u64 = 1 << 20;
+
 /// 꺼도 남는 값의 파일: { "이름": 수 또는 enum 값의 이름 }
-struct Store<'c> {
+pub struct Store<'c> {
     c: &'c Code,
     file: PathBuf,
-    kept: Vec<(String, i64)>,
+    pub kept: Vec<(String, i64)>,
     /// 파일에 아직 쓰지 않은 변화가 있는가
     dirty: bool,
     wrote: Instant,
 }
 
 impl Store<'_> {
-    fn open(c: &Code, file: PathBuf) -> Store<'_> {
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
+    pub fn open(c: &Code, file: PathBuf) -> Store<'_> {
+        let text = crate::fence::load(&file, "", SAVE).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
         Store { c, file, kept: read_save(c, &text), dirty: false, wrote: Instant::now() }
     }
 
     /// 바뀐 값을 적어도 1초에 한 번은 파일에 옮긴다
-    fn keep(&mut self, now: Vec<(String, i64)>) -> std::io::Result<()> {
+    pub fn keep(&mut self, now: Vec<(String, i64)>) -> std::io::Result<()> {
         if now != self.kept {
             self.kept = now;
             self.dirty = true;
@@ -147,6 +151,15 @@ pub fn write_save(c: &Code, v: &[(String, i64)]) -> String {
     serde_json::to_string_pretty(&m).unwrap() + "\n"
 }
 
+/// 만드는 동안의 저장 파일 자리. `moru run` 과 Studio 가 함께 쓴다. 프로젝트 밖을 가리키는 링크이면 쓰지 않는다
+pub fn save_in(f: &crate::fence::Fence) -> Result<PathBuf, String> {
+    let file = f.folder("proof")?.join("play.save.json");
+    if std::fs::symlink_metadata(&file).is_ok() && !f.holds(&file) {
+        return Err("proof/play.save.json: 프로젝트 밖을 가리키는 링크".into());
+    }
+    Ok(file)
+}
+
 /// 배포판의 저장 파일 자리: 사용자별 응용 프로그램 폴더
 pub fn save_path(title: &str) -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -164,7 +177,7 @@ fn pad_keys(buttons: u16, lx: i16, ly: i16) -> u16 {
 }
 
 #[cfg(windows)]
-mod pad {
+pub mod pad {
     #[repr(C)]
     #[derive(Default)]
     struct State {
@@ -205,7 +218,7 @@ mod pad {
 }
 
 #[cfg(not(windows))]
-mod pad {
+pub mod pad {
     #[derive(Default)]
     pub struct Pads;
     impl Pads {

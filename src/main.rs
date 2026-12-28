@@ -136,7 +136,7 @@ fn main() {
             let trace = a.get("replay").map(|g| p.trace(g).unwrap_or_else(|| die(&format!("proof/{g}.trace 가 없습니다. 먼저 moru check 를 실행하세요."))));
             // 검수 전에도 시험해 볼 수 있지만, 안전 검사를 켜고 창에 표시한다
             let checked = code::compile(&p.p, true);
-            let kept = fence(&p.dir).folder("proof").unwrap_or_else(|e| die(&e)).join("play.save.json");
+            let kept = play::save_in(&fence(&p.dir)).unwrap_or_else(|e| die(&e));
             if let Err(e) = play::play(&checked, " [개발 실행 — 검사 켜짐]", trace, kept) {
                 die(&format!("실행이 멈췄습니다: {e}"));
             }

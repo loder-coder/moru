@@ -61,6 +61,8 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 - [docs/AI_QA_OBSERVABILITY.md](docs/AI_QA_OBSERVABILITY.md) — AI가 플레이하며 문제를 찾는 도구: 일어난 일과 까닭, 지표
 - [docs/MCP_COMPATIBILITY.md](docs/MCP_COMPATIBILITY.md) · [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) · [docs/SESSION_PERFORMANCE.md](docs/SESSION_PERFORMANCE.md) — AI 도구와의 연결, 파일을 지키는 방법, 측정한 속도
 
-앞으로 만들 것(에이전트, Studio, 에셋 과정)의 설계는 [제품 비전](docs/PRODUCT_VISION.md)과 [구현 순서](docs/IMPLEMENTATION_ROADMAP.md)에서 시작한다. 무엇이 되고 무엇이 아직 없는지는 [현재 상태 평가](docs/CURRENT_STATE_AUDIT.md)에 있다.
+데스크톱 창(Studio)은 껍데기까지 있다: 프로젝트를 열어 돌려 보고 검수 결과를 본다. AI와 승인은 아직 이어져 있지 않다. 짓는 법과 구조는 [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md)에 있다.
+
+앞으로 만들 것(에이전트, 승인, 에셋 과정)의 설계는 [제품 비전](docs/PRODUCT_VISION.md)과 [구현 순서](docs/IMPLEMENTATION_ROADMAP.md)에서 시작한다. 무엇이 되고 무엇이 아직 없는지는 [현재 상태 평가](docs/CURRENT_STATE_AUDIT.md)에 있다.
 
 글꼴은 Galmuri11 (SIL OFL 1.1). 가져다 쓴 코드와 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있고 `moru licenses` 로도 볼 수 있다. 만든 게임을 나눠 줄 때 함께 넣는다.

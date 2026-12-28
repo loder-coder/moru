@@ -100,10 +100,35 @@ jobs:
           npm install --prefix sdk --ignore-scripts @modelcontextprotocol/sdk@1.32.3
           node sdk/official.mjs target/release/moru.exe
 
+  studio:
+    # Studio 는 엔진과 따로 선 크레이트다(docs/ADR/0029). 창 없는 시험을 하고, 진짜 창을 띄워 처음부터 끝까지 본다.
+    # 여기의 한글 시험은 웹 화면에 조합을 흉내 내어 넣는 것이고, 진짜 입력기는 사람이 확인한다
+    name: Studio
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup toolchain install $env:RUST --profile minimal --component clippy,rustfmt
+      - run: rustup default $env:RUST
+      - run: cargo fmt --check
+      - run: cargo clippy --release --all-targets --locked -- -D warnings
+      - run: |
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1
+          "MORU_NEED_SYMLINK=1" >> $env:GITHUB_ENV
+      - run: cargo test --release --locked --lib --bins --tests
+      - run: cargo build --release --locked
+      - run: node tests/window.mjs
+
   passed:
     # 저장소 설정에서 꼭 통과해야 하는 확인으로 이것 하나만 고르면 된다
     if: always()
-    needs: [lint, test, device, clients]
+    needs: [lint, test, device, clients, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

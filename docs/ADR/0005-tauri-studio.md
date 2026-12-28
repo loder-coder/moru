@@ -18,3 +18,5 @@ Tauri 2(MIT 또는 Apache-2.0)와 웹 화면. 엔진은 라이브러리로 바�
 ## 따라오는 것
 
 개발에 Node가 필요하다. 한글 입력과 미리보기 속도는 **아직 확인하지 않았고** 단위 5에서 맨 먼저 확인한다. 안 되면 이 결정을 다시 연다.
+
+> 단위 5에서 확인했다. Node는 필요 없게 했고([0029](0029-studio-beside-the-engine.md)), 미리보기는 창 안의 캔버스로 된다([0030](0030-raw-frames-on-request.md)). 한글 입력의 결과는 [Studio의 구조](../STUDIO_ARCHITECTURE.md#한글-입력)에 있다.

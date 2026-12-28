@@ -1,0 +1,69 @@
+:root {
+  color-scheme: dark;
+  --ground: #17181c; --panel: #202228; --edge: #34373f; --stage: #0d0e11;
+  --text: #ebe8e2; --soft: #aba79f; --ember: #f0945a; --good: #8fcf95; --bad: #f08c84;
+  font: 14px/1.5 "Segoe UI", "Malgun Gothic", sans-serif;
+}
+* { box-sizing: border-box; margin: 0 }
+[hidden] { display: none !important }
+body {
+  height: 100vh; overflow: hidden; background: var(--ground); color: var(--text);
+  display: grid; grid-template: "head head" auto "files main" minmax(0, 1fr) "notes notes" auto "status status" auto "talk talk" auto / 200px minmax(0, 1fr);
+}
+h1 { font-size: 15px; font-weight: 600 }
+h2 { font-size: 12px; font-weight: 600; color: var(--soft) }
+ul, ol { list-style: none; padding: 0 }
+code { font-family: Consolas, "Malgun Gothic", monospace; color: var(--ember) }
+
+button { font: inherit; color: var(--text); background: #2c2f37; border: 1px solid var(--edge); border-radius: 6px; padding: 4px 14px; cursor: pointer }
+button:hover:enabled { background: #373b45 }
+button:disabled { opacity: .45; cursor: default }
+:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px }
+
+body > header { grid-area: head; display: flex; align-items: center; gap: 14px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--edge) }
+#where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#dir { color: var(--soft); margin-left: 6px; user-select: text }
+#trouble { color: var(--bad); min-width: 0; margin-left: auto }
+
+nav { grid-area: files; padding: 12px 8px; border-right: 1px solid var(--edge); overflow: auto }
+nav h2 { padding: 0 6px 6px }
+nav button { width: 100%; text-align: left; border: 0; background: none; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis }
+nav button[aria-current] { background: #2c2f37; color: var(--ember) }
+
+main { grid-area: main; position: relative; display: flex; flex-direction: column; background: var(--stage) }
+#stage { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 10px }
+#screen { image-rendering: pixelated; border-radius: 2px }
+#screen.still { opacity: .55 }
+#empty { text-align: center; color: var(--soft) }
+#hint { height: 26px; text-align: center; font-size: 12px; color: var(--soft) }
+
+#paper { position: absolute; inset: 0; background: var(--ground); display: flex; flex-direction: column }
+#paper header { display: flex; align-items: center; gap: 12px; padding: 6px 14px; border-bottom: 1px solid var(--edge); color: var(--soft); font-size: 12px }
+#paper h2 { color: var(--text) }
+#close { margin-left: auto }
+#sheet { flex: 1; overflow: auto; display: flex; font: 13px/1.5 Consolas, "Malgun Gothic", monospace }
+#sheet pre { font: inherit; padding: 10px 14px }
+#lines { color: #6d6f77; text-align: right; user-select: none }
+
+#notes { grid-area: notes; max-height: 24vh; overflow: auto; padding: 8px 14px; border-top: 1px solid var(--edge) }
+#notes li { padding: 4px 0; user-select: text }
+#notes b { font-weight: 600; color: var(--bad) }
+#notes .warn b { color: var(--ember) }
+#notes p { color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere }
+
+#status { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 8px 14px; background: var(--panel); border-top: 1px solid var(--edge) }
+#status dl { flex: 1; min-width: 0 }
+#status dl div { display: flex; gap: 10px }
+#status dt { width: 84px; flex: none; color: var(--soft) }
+#status dd { min-width: 0 }
+#status .good { color: var(--good) }
+#status .bad { color: var(--bad) }
+#buttons { display: flex; gap: 8px }
+#play:enabled { background: var(--ember); border-color: var(--ember); color: #1d1206; font-weight: 600 }
+
+#talk { grid-area: talk; padding: 8px 14px 10px; border-top: 1px solid var(--edge) }
+#said { max-height: 16vh; overflow: auto; user-select: text }
+#said li { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 0 }
+#say { width: 100%; resize: none; font: inherit; color: var(--text); background: #0f1013; border: 1px solid var(--edge); border-radius: 6px; padding: 6px 10px }
+#say::placeholder { color: #85827b }
+#talk p { font-size: 12px; color: var(--soft) }

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>Moru Studio</title>
+  <link rel="stylesheet" href="studio.css">
+  <script type="module" src="studio.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Moru Studio</h1>
+    <button id="choose">프로젝트 열기</button>
+    <p id="where"><strong id="name"></strong> <span id="dir"></span></p>
+    <p id="trouble" role="alert"></p>
+  </header>
+
+  <nav aria-label="프로젝트의 파일">
+    <h2>파일</h2>
+    <ul id="files"></ul>
+  </nav>
+
+  <main>
+    <div id="stage">
+      <canvas id="screen" tabindex="0" width="480" height="270" aria-label="게임 화면. 여기에 초점이 있으면 키보드로 조종합니다" hidden></canvas>
+      <div id="empty">
+        <p>Moru 프로젝트를 여세요.</p>
+        <p>새 프로젝트는 터미널에서 <code>moru new 이름</code> 으로 만듭니다.</p>
+      </div>
+    </div>
+    <p id="hint"></p>
+    <article id="paper" hidden>
+      <header><h2 id="title"></h2><span>보기만 합니다</span><button id="close">닫기</button></header>
+      <div id="sheet"><pre id="lines" aria-hidden="true"></pre><pre id="text" tabindex="0"></pre></div>
+    </article>
+  </main>
+
+  <section id="notes" aria-label="문제" hidden><ol id="problems"></ol></section>
+
+  <section id="status" aria-label="상태">
+    <dl aria-live="polite">
+      <div><dt>실행</dt><dd id="run"></dd></div>
+      <div><dt>기계의 검수</dt><dd id="check"></dd></div>
+      <div><dt>사람의 승인</dt><dd id="approval"></dd></div>
+    </dl>
+    <div id="buttons">
+      <button id="play">실행</button>
+      <button id="stop">중지</button>
+      <button id="again">다시 시작</button>
+    </div>
+  </section>
+
+  <section id="talk" aria-label="대화">
+    <ol id="said"></ol>
+    <textarea id="say" rows="2" placeholder="만들고 싶은 게임을 설명하세요." aria-label="만들고 싶은 게임을 설명하세요"></textarea>
+    <p>Enter 로 적고 Shift+Enter 로 줄을 바꿉니다. AI 는 아직 이어져 있지 않아서, 적은 말은 이 창에만 있다가 창을 닫으면 사라집니다.</p>
+  </section>
+</body>
+</html>

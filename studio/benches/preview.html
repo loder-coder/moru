@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>미리보기 재기</title>
+<style>
+  html, body { margin: 0; background: #222; overflow: hidden }
+  canvas { display: block; width: 960px; height: 540px; image-rendering: pixelated }
+</style>
+<canvas id="c" width="480" height="270"></canvas>
+<script>
+  // 재는 쪽(preview.rs)이 고른 방법 하나로 장을 받아 그리고, 언제 그렸는지를 적어 둔다.
+  // `-plain` 은 보통 캔버스, `-free` 는 화면 갱신에 맞추지 않은 것
+  const [way, how] = new URLSearchParams(location.search).get('way').split('-')
+  const cx = document.getElementById('c').getContext('2d', { alpha: false, desynchronized: how !== 'plain' })
+  const { invoke, Channel } = window.__TAURI__.core
+  const got = [], now = () => performance.now()
+  let last = 0, off = 0, rtt = 1e9
+
+  const refresh = () => how === 'free' ? 0 : new Promise(requestAnimationFrame)
+  const drawn = n => { got.push([n, now()]); last = n }
+  const draw = b => {
+    if (!b.byteLength) return
+    const [n, , w, h] = new Uint32Array(b, 0, 4)
+    cx.putImageData(new ImageData(new Uint8ClampedArray(b, 16), w, h), 0, 0)
+    drawn(n)
+  }
+  const image = kind => async () => {
+    for (;;) {
+      const r = await fetch(`/${kind}?after=${last}`), i = await createImageBitmap(await r.blob())
+      cx.drawImage(i, 0, 0)
+      i.close()
+      drawn(+r.headers.get('x-number'))
+      await refresh()
+    }
+  }
+  const ways = {
+    none() {},
+    async invoke() { for (;;) { draw(await invoke('frame', { after: last })); await refresh() } },
+    async fetch() { for (;;) { draw(await (await fetch(`/raw?after=${last}`)).arrayBuffer()); await refresh() } },
+    channel() { const ch = new Channel(); ch.onmessage = draw; invoke('listen', { ch }) },
+    shared() {
+      chrome.webview.addEventListener('sharedbufferreceived', e => {
+        const b = e.getBuffer(), head = new Uint32Array(b, 0, 4)
+        const slots = [0, 1, 2].map(k => new ImageData(new Uint8ClampedArray(b, 64 + k * 518400, 518400), 480, 270))
+        const look = () => {
+          const n = Atomics.load(head, 0)
+          if (n !== last) { cx.putImageData(slots[n % 3], 0, 0); drawn(n) }
+          requestAnimationFrame(look)
+        }
+        look()
+      })
+      invoke('share_memory')
+    },
+    bmp: image('bmp'),
+    png: image('png'),
+  }
+
+  for (const [name, down] of [['keydown', true], ['keyup', false]])
+    addEventListener(name, e => { if (e.code === 'KeyZ' && !e.repeat) invoke('press', { down }) })
+  const post = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) })
+  const finish = () => post('/done', { off, got })
+  ;(async () => {
+    // 두 시계를 맞춘다: 가장 빨리 돌아온 물음의 가운데가 그쪽의 시각이다
+    for (let i = 0; i < 100; i++) {
+      const a = now(), t = +(await (await fetch('/clock')).text()), b = now()
+      if (b - a < rtt) [rtt, off] = [b - a, t - (a + b) / 2]
+    }
+    await post('/ready', 0)
+    ways[way]()
+  })()
+</script>
