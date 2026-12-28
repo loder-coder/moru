@@ -26,5 +26,9 @@
 | [0022](0022-blend-in-integers.md) | 섞기는 정수로, 묶음으로 | 측정에 근거한 기술 판단 |
 | [0023](0023-terrain-from-five-pictures.md) | 이어지는 지형은 다섯 장을 넷으로 잘라 만든다 | 기술 판단 |
 | [0024](0024-plays-are-kept-while-playing.md) | 남기지 않은 플레이는 끝날 때가 아니라 노는 동안 적는다 | 사용자, 방법은 측정에 근거한 기술 판단 |
+| [0025](0025-integer-synthesizer-beside-the-old.md) | 새 합성기는 정수로, 옛 합성기 옆에 | 지시에 따른 기술 판단 |
+| [0026](0026-layers-are-baked-reverb-is-shared.md) | 층은 미리 굽고, 되울림은 곳마다 하나를 함께 쓴다 | 기술 판단 |
+| [0027](0027-pan-as-middle-and-side.md) | 좌우는 가운데와 치우침으로 셈한다 | 기술 판단 |
+| [0028](0028-presets-changed-on-purpose.md) | 준비된 효과음의 파형을 일부러 바꿨다 | 사용자의 지시, 방법은 기술 판단 |
 
 뒤집을 때는 지우지 않고 새 번호로 적고, 옛 기록에 그 번호를 단다.

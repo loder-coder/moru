@@ -55,6 +55,8 @@ pub enum I {
     Call(u32, Reg),
     Ret,
     Play(u16),
+    /// 효과음과, 들리는 자리가 든 레지스터
+    PlayAt(u16, Reg),
     /// u16::MAX 이면 끈다
     Music(u16),
     TextLit(u32),
@@ -1007,7 +1009,11 @@ impl<'a> Gen<'a> {
                 self.emit(I::Call(self.acts[*a] as u32, base));
                 self.cost += self.act_cost[*a];
             }
-            S::Play(i) => drop(self.emit(I::Play(*i as u16))),
+            S::Play(i, None) => drop(self.emit(I::Play(*i as u16))),
+            S::Play(i, Some(at)) => {
+                let r = self.val(at);
+                self.emit(I::PlayAt(*i as u16, r));
+            }
             S::Music(i) => drop(self.emit(I::Music(i.map_or(u16::MAX, |i| i as u16)))),
             S::Draw(d, es, parts) => {
                 for x in parts {

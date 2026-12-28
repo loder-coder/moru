@@ -936,16 +936,21 @@ impl Ck<'_> {
                 cx.calls.push((i, cx.open.clone(), loc));
                 S::Do(i, v)
             }
-            SX::Play(n) => {
+            SX::Play(n, at) => {
                 self.act(cx, loc, "play");
-                match self.syms.get(n) {
-                    Some(Sym::Sound(i)) => S::Play(*i),
-                    Some(Sym::Music(i)) => S::Music(Some(*i)),
-                    Some(_) => {
+                match (self.syms.get(n), at) {
+                    (Some(Sym::Sound(i)), None) => S::Play(*i, None),
+                    (Some(Sym::Sound(i)), Some(at)) => return Some(self.play_at(cx, *i, at, loc)),
+                    (Some(Sym::Music(i)), None) => S::Music(Some(*i)),
+                    (Some(Sym::Music(_)), Some(at)) => {
+                        self.err("E019", at.loc, "음악에는 자리(pan)가 없음").hint = "pan 은 효과음(sound)에만 적는다".into();
+                        return None;
+                    }
+                    (Some(_), _) => {
                         self.err("E016", loc, format!("`{n}` 은(는) sound 나 music 이 아님"));
                         return None;
                     }
-                    None => {
+                    (None, _) => {
                         self.unknown(n, loc, Some(cx));
                         return None;
                     }
@@ -1342,8 +1347,8 @@ impl Ck<'_> {
                     self.declare(n, Sym::Music(self.p.musics.len()), loc);
                     self.p.musics.push(m);
                 }
-                Item::Sound(n, kv) => {
-                    let shape = self.shape(kv, loc);
+                Item::Sound(n, kv, layers) => {
+                    let shape = self.shape(kv, layers, loc);
                     self.declare(n, Sym::Sound(self.p.sounds.len()), loc);
                     self.p.sounds.push(SoundD { name: n.clone(), shape });
                 }

@@ -1811,7 +1811,8 @@ impl<'a> Vc<'a> {
                 self.via.pop();
                 self.leave(w);
             }
-            S::Play(_) | S::Music(_) => {}
+            S::Play(_, at) => at.iter().for_each(|e| drop(self.ev(w, e))),
+            S::Music(_) => {}
             // 묶음은 어떻게 그리는가만 바꾼다. 안의 문장은 바깥에 있을 때와 똑같이 돈다
             S::Scope(_, es, body) => {
                 for e in es {

@@ -167,7 +167,10 @@ impl<'a> Names<'a> {
                     continue;
                 }
                 What::Draw(..) | What::Clear(_) => continue,
-                What::Sound(i) => plain(format!("sound {}", self.c.sounds[*i as usize].name), format!("sound {}", self.c.sounds[*i as usize].name), "play"),
+                What::Sound(i, at) => {
+                    let n = format!("sound {}", self.c.sounds[*i as usize].name);
+                    Event { to: at.map_or(Value::Null, |at| json!({ "pan": at })), ..plain(n.clone(), n, "play") }
+                }
                 What::Music(m) => {
                     let n = m.map_or("off".to_string(), |i| self.c.musics[i as usize].name.clone());
                     plain(format!("music {n}"), format!("music {n}"), "play")
@@ -553,7 +556,7 @@ fn answer(s: &Session, before: &(Vec<i64>, Option<u16>), t: u32, key: usize) -> 
             break;
         }
         let n = Some(n as u32 + 1);
-        if out[0].is_none() && (a.mem[STATE as usize..] != b.mem[STATE as usize..] || a.sounds != b.sounds || a.music != b.music) {
+        if out[0].is_none() && (a.mem[STATE as usize..] != b.mem[STATE as usize..] || a.sounds != b.sounds || a.pans != b.pans || a.music != b.music) {
             out[0] = n;
         }
         if out[0].is_some() && screen(&mut a) != screen(&mut b) {
@@ -1068,6 +1071,28 @@ pub fn inspect(s: &Session, what: Option<&str>, at: Option<(i64, i64)>) -> Resul
     Ok(o)
 }
 
+/// 효과음의 선언. 옛 열쇠는 모두 보이고, 넓힌 합성기의 값과 층은 기본과 다른 것만 보인다
+fn declared(s: &ir::Shape) -> Value {
+    let map = |v: Value| if let Value::Object(m) = v { m } else { Map::new() };
+    let (mut all, plain) = (map(json!(s)), json!(ir::Shape::PLAIN));
+    let mut new = false;
+    all.retain(|k, v| {
+        let keep = !new || plain[k] != *v;
+        new |= k == "priority";
+        keep
+    });
+    if let Some(layers) = all.get_mut("layers") {
+        let plain = json!(ir::Tone::PLAIN);
+        let written = |t: &ir::Tone| {
+            let mut m = map(json!(t));
+            m.retain(|k, v| k != "of" && plain[k] != *v);
+            m
+        };
+        *layers = s.layers.iter().flatten().map(written).collect();
+    }
+    all.into()
+}
+
 /// 효과음, 음악, 음량에 대해 물은 것이면 답한다. 기계가 아는 것은 선언과 파형과 "틀었다" 까지다
 fn heard(s: &Session, n: &Names, what: &str) -> Result<Option<Value>, String> {
     const NOTE: &str = "선언에서 만든 파형을 잰 것이다. 장치에서 실제로 들렸는지, 어떻게 들리는지는 알 수 없다. 사람이 `moru sound -o 폴더` 로 듣고 정한다";
@@ -1079,8 +1104,8 @@ fn heard(s: &Session, n: &Names, what: &str) -> Result<Option<Value>, String> {
     let [all, tunes, effects] = n.p.mixer.map_or([100; 3], |i| [0, 1, 2].map(|k| s.mem()[STATE as usize + i + k]));
     let latest = |of: &str| -> Result<Value, String> { Ok(if s.tick() == 0 { json!([]) } else { events(s, None, None, &[of.into()], usize::MAX)?["events"].take() }) };
     if let Some(d) = sound {
-        o["declared"] = serde_json::to_value(d.shape).unwrap();
-        o["waveform"] = crate::sound::facts(&crate::sound::sound(&d.shape));
+        o["declared"] = declared(&d.shape);
+        o["waveform"] = crate::sound::measure(&d.shape);
         o["volume_now"] = json!({ "master": all, "sfx": effects, "percent": all * effects / 100 });
         let v = latest(&format!("sound {name}"))?;
         let v = v.as_array().unwrap();

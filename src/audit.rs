@@ -45,7 +45,9 @@ impl Mutator {
         let mut i = 0;
         while i < b.len() {
             let loc = b[i].loc;
-            let removable = !matches!(b[i].k, S::Let(..) | S::Assert(_) | S::Assume(..) | S::Play(_) | S::If(..) | S::Match(..) | S::ForPool { .. } | S::ForRange { .. });
+            // 소리는 명세가 보지 못한다. 자리를 적은 play 는 엔진이 두 문장으로 풀어 쓴 것이다
+            let play = matches!(&b[i].k, S::Scope(Scope::Made, _, v) if matches!(v.last(), Some(St { k: S::Play(..), .. })));
+            let removable = !play && !matches!(b[i].k, S::Let(..) | S::Assert(_) | S::Assume(..) | S::Play(..) | S::If(..) | S::Match(..) | S::ForPool { .. } | S::ForRange { .. });
             if removable && self.hit(loc, || "문장을 지움".into()) {
                 b.remove(i);
                 return;

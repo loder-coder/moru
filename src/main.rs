@@ -31,6 +31,7 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
         --set \"mode=Over, score=40, board[3]=1\"   시작한 뒤 값을 바꾸고 이어 간다
   moru sound [폴더]            효과음과 음악의 길이, 크기, 음높이를 잰다
         -o <폴더>              들어 볼 수 있게 WAV 로도 저장 (좋은 소리인지는 사람이 듣고 정한다)
+        --presets              게임 대신 준비된 효과음 열 가지: 옛것과 새것을 번갈아 듣는 WAV 와 청취 안내
   moru mcp [폴더]              AI 도구가 게임을 켜 둔 채 보고 조작하게 하는 MCP 서버
   moru art                     art/ 의 그림을 검사하고 출처 기록을 확인
   moru art <그림.png>          만들어 온 그림을 진짜 도트로 고쳐 art/ 에 넣기
@@ -77,7 +78,7 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
             continue;
         };
         let value = match k {
-            "json" | "fast" | "all" | "replace" => String::new(),
+            "json" | "fast" | "all" | "replace" | "presets" => String::new(),
             "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => {
                 v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다")))
             }
@@ -149,6 +150,7 @@ fn main() {
         "accept" => accept(&a),
         "audit" => run_audit(&a),
         "sim" | "shot" => simulate(&a, cmd == "shot"),
+        "sound" if a.has("presets") => presets(&a),
         "sound" => sounds(&a),
         "mcp" => mcp::serve(a.dir()),
         "art" => art_command(&a),
@@ -340,21 +342,52 @@ fn simulate(a: &Args, shot: bool) {
 fn sounds(a: &Args) {
     let p = open(a);
     let f = fence(&p.dir);
-    let all = p.p.sounds.iter().map(|s| (&s.name, sound::sound(&s.shape))).chain(p.p.musics.iter().map(|m| (&m.name, sound::music(m))));
+    // 가운데에서만 나고 되울리지 않는 소리는 한 줄(mono)로 충분하다
+    let wide = |s: &ir::Shape| (!sound::render(s).side.is_empty() || s.wet > 0).then(|| sound::wav_wide(&sound::listen(s)));
+    let effects = p.p.sounds.iter().map(|s| (&s.name, sound::measure(&s.shape), wide(&s.shape).unwrap_or_else(|| sound::wav(&sound::sound(&s.shape)))));
+    let songs = p.p.musics.iter().map(|m| (&m.name, sound::music(m))).map(|(n, v)| (n, sound::facts(&v), sound::wav(&v)));
     let to = a.get("o").map(PathBuf::from);
     if let Some(d) = &to {
         outside(&f, d, "소리를 저장하");
         std::fs::create_dir_all(d).unwrap_or_else(|e| die(&format!("{}: {e}", d.display())));
     }
-    for (name, wave) in all {
-        println!("{name}  {}", sound::facts(&wave));
+    for (name, facts, wav) in effects.chain(songs) {
+        println!("{name}  {facts}");
         if let Some(d) = &to {
             let file = d.join(format!("{name}.wav"));
             output(&f, &file, b"RIFF", "소리");
-            fence::replace(&file, &sound::wav(&wave)).unwrap_or_else(|e| die(&format!("{}: {e}", file.display())));
+            fence::replace(&file, &wav).unwrap_or_else(|e| die(&format!("{}: {e}", file.display())));
         }
     }
-    println!("\n기계가 잰 것은 모양뿐입니다. 듣기 좋은지, 게임에 어울리는지는 사람이 들어야 압니다.");
+    println!("{HEAR}");
+}
+const HEAR: &str = "\n기계가 잰 것은 모양뿐입니다. 듣기 좋은지, 게임에 어울리는지는 사람이 들어야 압니다.";
+
+/// 준비된 효과음의 옛것과 새것. 게임이 없어도 된다
+fn presets(a: &Args) {
+    for ((name, new), (_, old)) in sound::PRESETS.iter().zip(&sound::CLASSIC) {
+        println!("{name}\n  옛것  {}\n  새것  {}", sound::measure(old), sound::measure(new));
+    }
+    if let Some(to) = a.get("o").map(PathBuf::from) {
+        outside(&fence(Path::new(".")), &to, "소리를 저장하");
+        for d in ["old", "new", "ab"].map(|d| to.join(d)) {
+            std::fs::create_dir_all(&d).unwrap_or_else(|e| die(&format!("{}: {e}", d.display())));
+        }
+        // 여기서부터는 허락받은 그 폴더 안에만 쓴다
+        let f = fence(&to);
+        for (name, data) in sound::audition() {
+            let file = to.join(&name);
+            // 안내에는 사람이 들은 것을 적는다. 적은 것을 지우지 않는다
+            if name == sound::GUIDE && std::fs::read(&file).is_ok_and(|b| b != data) {
+                println!("\n{}: 이미 있어 그대로 두었습니다. 새 안내가 필요하면 그 파일의 이름을 바꾸고 다시 실행하세요.", file.display());
+                continue;
+            }
+            output(&f, &file, if name == sound::GUIDE { "\u{feff}moru".as_bytes() } else { b"RIFF" }, "소리");
+            fence::replace(&file, &data).unwrap_or_else(|e| die(&format!("{}: {e}", file.display())));
+        }
+        println!("\n{} 에 저장했습니다. \"{}\" 를 먼저 여세요.", to.display(), sound::GUIDE);
+    }
+    println!("{HEAR}");
 }
 
 fn build(a: &Args) {

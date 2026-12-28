@@ -56,7 +56,7 @@ pub fn play(c: &Code, badge: &str, trace: Option<Trace>, save: PathBuf) -> Resul
             }
         }
         vm.tick(i).map_err(fail)?;
-        sound.tick(&vm.sounds, vm.music, vm.volume());
+        sound.tick_at(&vm.sounds, &vm.pans, vm.music, vm.volume());
         if let Some(s) = &mut store {
             if s.keep(vm.saved()).is_err() {
                 win.set_title(&format!("{title} — 저장할 수 없음"));
@@ -234,13 +234,19 @@ pub mod audio {
         /// 빈 조각을 모두 채우고, 다음 조각이 빌 때까지 기다린다.
         /// 돌려주는 것은 채우기 전에 장치가 굶었는가. 장치가 사라졌으면 None
         fn feed(&mut self, fill: &mut dyn FnMut(&mut [i16])) -> Option<bool>;
+        /// 표본을 왼쪽과 오른쪽으로 번갈아 받는가. 아니면 스피커 하나로 듣는 한 줄이다
+        fn wide(&self) -> bool {
+            false
+        }
     }
 
     /// 장치의 지금 모습. 소리가 정말 나갔는지는 게임의 상태가 아니라 여기에만 있다
     #[derive(Default)]
     pub struct Health {
         pub on: AtomicBool,
-        /// 장치에 건넨 표본
+        /// 좌우를 따로 내보내고 있는가
+        pub wide: AtomicBool,
+        /// 장치에 건넨 표본. 좌우는 함께 하나로 센다
         pub sent: AtomicU64,
         /// 제때 채우지 못해 끊긴 수
         pub dry: AtomicU32,
@@ -267,11 +273,17 @@ pub mod audio {
                 lock(mixer).skip((rest.as_micros() as i64 * crate::sound::RATE / 1_000_000) as usize);
                 continue;
             };
+            let wide = to.wide();
+            health.wide.store(wide, Relaxed);
             health.on.store(true, Relaxed);
             while !health.stop.load(Relaxed) {
                 let mut fill = |out: &mut [i16]| {
-                    lock(mixer).fill(out);
-                    health.sent.fetch_add(out.len() as u64, Relaxed);
+                    if wide {
+                        lock(mixer).wide(out);
+                    } else {
+                        lock(mixer).fill(out);
+                    }
+                    health.sent.fetch_add(out.len() as u64 / if wide { 2 } else { 1 }, Relaxed);
                 };
                 match to.feed(&mut fill) {
                     Some(dry) => drop(health.dry.fetch_add(dry as u32, Relaxed)),
@@ -303,8 +315,12 @@ pub mod audio {
 
         /// 한 틱의 소리들. 무엇이 울리는지는 게임이 정하고 여기서는 옮기기만 한다
         pub fn tick(&mut self, sounds: &[u16], music: Option<u16>, volume: [i64; 3]) {
+            self.tick_at(sounds, &[], music, volume);
+        }
+        /// 효과음마다 들리는 자리까지
+        pub fn tick_at(&mut self, sounds: &[u16], pans: &[i64], music: Option<u16>, volume: [i64; 3]) {
             if self.thread.is_some() {
-                lock(&self.mixer).tick(sounds, music, volume);
+                lock(&self.mixer).tick_at(sounds, pans, music, volume);
             }
         }
     }
@@ -376,17 +392,23 @@ pub mod audio {
         pub struct Speaker {
             h: isize,
             bell: isize,
-            parts: Box<[(Header, [i16; BLOCK]); COUNT]>,
+            parts: Box<[(Header, [i16; BLOCK * 2]); COUNT]>,
             next: usize,
             started: bool,
+            /// 한 때에 건네는 표본의 수: 좌우이면 2
+            sides: usize,
         }
 
         impl Speaker {
-            /// 소리 장치가 없으면 None
+            /// 소리 장치가 없으면 None. 좌우를 받지 않는 장치이면 한 줄로 연다
             pub fn open() -> Option<Speaker> {
-                let f = Format { tag: 1, channels: 1, rate: RATE as u32, bytes: RATE as u32 * 2, align: 2, bits: 16, extra: 0 };
-                let part = |_| (Header { data: std::ptr::null(), len: BLOCK as u32 * 2, recorded: 0, user: 0, flags: 0, loops: 0, next: std::ptr::null_mut(), reserved: 0 }, [0; BLOCK]);
-                let mut s = Speaker { h: 0, bell: unsafe { CreateEventW(0, 0, 0, 0) }, parts: Box::new(std::array::from_fn(part)), next: 0, started: false };
+                Speaker::with(2).or_else(|| Speaker::with(1))
+            }
+            fn with(sides: usize) -> Option<Speaker> {
+                let each = sides as u32 * 2;
+                let f = Format { tag: 1, channels: sides as u16, rate: RATE as u32, bytes: RATE as u32 * each, align: each as u16, bits: 16, extra: 0 };
+                let part = |_| (Header { data: std::ptr::null(), len: BLOCK as u32 * each, recorded: 0, user: 0, flags: 0, loops: 0, next: std::ptr::null_mut(), reserved: 0 }, [0; BLOCK * 2]);
+                let mut s = Speaker { h: 0, bell: unsafe { CreateEventW(0, 0, 0, 0) }, parts: Box::new(std::array::from_fn(part)), next: 0, started: false, sides };
                 // 0x50000: 조각을 다 쓰면 종을 울린다
                 if s.bell == 0 || unsafe { waveOutOpen(&mut s.h, u32::MAX, &f, s.bell as usize, 0, 0x50000) } != 0 {
                     s.h = 0;
@@ -416,7 +438,7 @@ pub mod audio {
                         break;
                     }
                     let (hdr, data) = &mut self.parts[self.next];
-                    fill(data);
+                    fill(&mut data[..BLOCK * self.sides]);
                     if unsafe { waveOutWrite(self.h, hdr, SIZE) } != 0 {
                         return None;
                     }
@@ -433,6 +455,9 @@ pub mod audio {
                     }
                 }
                 Some(dry)
+            }
+            fn wide(&self) -> bool {
+                self.sides == 2
             }
         }
 
@@ -527,6 +552,30 @@ pub mod audio {
             let t = Instant::now();
             drop(a);
             assert!(t.elapsed() < Duration::from_secs(5));
+        }
+
+        /// 좌우를 받는 장치에는 번갈아, 아니면 한 줄로 준다. 센 표본의 수는 같다
+        #[test]
+        fn wide_devices_get_both_ears() {
+            struct Ears(Fake);
+            impl Sink for Ears {
+                fn feed(&mut self, fill: &mut dyn FnMut(&mut [i16])) -> Option<bool> {
+                    self.0.feed(fill)
+                }
+                fn wide(&self) -> bool {
+                    true
+                }
+            }
+            let heard = Arc::new(Mutex::new(vec![]));
+            let h = heard.clone();
+            let mut a = Audio::to(mixer(), Some(move || Some(Ears(Fake(h.clone(), usize::MAX)))), Duration::from_millis(5));
+            a.tick_at(&[0], &[-100], None, [100; 3]);
+            wait("소리", || heard.lock().unwrap().iter().any(|x| *x != 0) && a.health.sent.load(Relaxed) > 20 * BLOCK as u64 / 2);
+            let health = a.health.clone();
+            drop(a);
+            let v = heard.lock().unwrap();
+            assert!(health.wide.load(Relaxed) && v.iter().step_by(2).any(|x| *x != 0) && v.iter().skip(1).step_by(2).all(|x| *x == 0), "왼쪽 끝에서만 난다");
+            assert_eq!(health.sent.load(Relaxed) * 2, v.len() as u64);
         }
 
         /// 장치가 끝내 없어도 아무 일이 없고, 소리가 쌓이지도 않는다

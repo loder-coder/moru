@@ -29,7 +29,9 @@ pub struct Vm<'c> {
     pub mem: Vec<i64>,
     old: Vec<i64>,
     regs: Vec<i64>,
+    /// 이번 틱에 튼 효과음들과, 저마다 들리는 자리 (왼쪽 -100 ~ 오른쪽 100)
     pub sounds: Vec<u16>,
+    pub pans: Vec<i64>,
     /// 지금 흐르는 배경 음악
     pub music: Option<u16>,
     text: String,
@@ -63,7 +65,8 @@ pub enum What {
     /// 자리가 없어 만들지 못함
     Full(u16),
     Clear(u16),
-    Sound(u16),
+    /// 튼 효과음과, 자리를 적었으면 그 값
+    Sound(u16, Option<i64>),
     Music(Option<u16>),
     /// 칠한 순서대로. 정렬 묶음 안이면 그린 순서와 다르다
     Draw(Box<Paint>),
@@ -76,7 +79,20 @@ impl<'c> Vm<'c> {
     pub fn new(c: &'c Code, seed: i64, checked: bool) -> Vm<'c> {
         let mut mem = c.init.clone();
         mem[RNG] = seed;
-        Vm { c, old: mem.clone(), mem, regs: vec![0; 256], sounds: vec![], music: None, text: String::new(), scene: Scene::default(), checked, seen: vec![false; c.rules.len()], watch: None }
+        Vm {
+            c,
+            old: mem.clone(),
+            mem,
+            regs: vec![0; 256],
+            sounds: vec![],
+            pans: vec![],
+            music: None,
+            text: String::new(),
+            scene: Scene::default(),
+            checked,
+            seen: vec![false; c.rules.len()],
+            watch: None,
+        }
     }
 
     /// 꺼도 남는 값들
@@ -108,6 +124,7 @@ impl<'c> Vm<'c> {
 
     pub fn tick(&mut self, i: Input) -> Res<()> {
         self.sounds.clear();
+        self.pans.clear();
         self.mem[PREV] = self.mem[KEYS_NOW];
         self.mem[KEYS_NOW] = i.keys as i64;
         self.mem[MOUSE_X] = (i.mx as i64).clamp(0, self.c.w - 1);
@@ -323,8 +340,15 @@ impl<'c> Vm<'c> {
                     None => return Ok(self.regs[0]),
                 },
                 I::Play(s) => {
-                    seen!(What::Sound(s));
+                    seen!(What::Sound(s, None));
                     self.sounds.push(s);
+                    self.pans.push(0);
+                }
+                I::PlayAt(s, at) => {
+                    let at = r!(at);
+                    seen!(What::Sound(s, Some(at)));
+                    self.sounds.push(s);
+                    self.pans.push(at);
                 }
                 I::Music(s) => {
                     let next = (s != u16::MAX).then_some(s);

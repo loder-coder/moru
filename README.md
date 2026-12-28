@@ -38,7 +38,7 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 
 ## 게임에 쓸 수 있는 것
 
-스프라이트(글자 그림 또는 PNG. 생성기가 만든 가짜 도트는 `moru art` 가 진짜 도트로 정리한다), 타일 맵(이웃을 보고 이어지는 지형, 움직이는 물), 따라가는 카메라, 앞뒤 정렬, 애니메이션, 비치는 그림자와 빛, 반짝임과 흔들림, 도형, 한글 글자 · 준비된 효과음 열 가지와 배경 음악(악보를 글자로 적는다), 음량 조절 · 키보드, 마우스, 게임패드 · 꺼도 남는 값(`save`). 모두 언어 안에 있고 다른 도구가 필요 없다.
+스프라이트(글자 그림 또는 PNG. 생성기가 만든 가짜 도트는 `moru art` 가 진짜 도트로 정리한다), 타일 맵(이웃을 보고 이어지는 지형, 움직이는 물), 따라가는 카메라, 앞뒤 정렬, 애니메이션, 비치는 그림자와 빛, 반짝임과 흔들림, 도형, 한글 글자 · 준비된 효과음 열 가지(층을 겹치고, 울리게 하고, 좌우에 놓을 수 있다)와 배경 음악(악보를 글자로 적는다), 음량 조절 · 키보드, 마우스, 게임패드 · 꺼도 남는 값(`save`). 모두 언어 안에 있고 다른 도구가 필요 없다.
 
 ## 무엇이 다른가
 
@@ -57,7 +57,7 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 - [skill/SKILL.md](skill/SKILL.md) — AI의 작업 순서
 - [docs/GENRE_VALIDATION.md](docs/GENRE_VALIDATION.md) — 탑다운, 플랫포머, 쿼터뷰로 하는 장르 시험
 - [docs/RENDERING_ARCHITECTURE.md](docs/RENDERING_ARCHITECTURE.md) — 그리기의 구조와 측정한 속도. [카메라](docs/CAMERA_SYSTEM.md) · [타일](docs/TILEMAP_SYSTEM.md) · [애니메이션](docs/ANIMATION_SYSTEM.md) · [섞기](docs/BLENDING_SYSTEM.md) · [이어지는 타일](docs/AUTO_TILE_SYSTEM.md)
-- [docs/SOUND_SYSTEM.md](docs/SOUND_SYSTEM.md) — 효과음, 음악, 음량, 소리 장치
+- [docs/SOUND_SYSTEM.md](docs/SOUND_SYSTEM.md) — 효과음, 음악, 음량, 소리 장치. [소리를 만드는 법](docs/SOUND_SYNTHESIS.md) · [준비된 효과음의 설계](docs/SOUND_DESIGN_GUIDE.md)
 - [docs/AI_QA_OBSERVABILITY.md](docs/AI_QA_OBSERVABILITY.md) — AI가 플레이하며 문제를 찾는 도구: 일어난 일과 까닭, 지표
 - [docs/MCP_COMPATIBILITY.md](docs/MCP_COMPATIBILITY.md) · [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) · [docs/SESSION_PERFORMANCE.md](docs/SESSION_PERFORMANCE.md) — AI 도구와의 연결, 파일을 지키는 방법, 측정한 속도
 

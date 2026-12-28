@@ -134,6 +134,7 @@ draw {
 | `spawn foes { x: 1, y: 2 } else { }` | 모든 필드를 적는다. else는 풀이 가득 찼을 때 |
 | `kill f` / `clear foes` / `fill board = 0` | 원소 제거 / 풀 비우기 / 배열 채우기 |
 | `do 이름(인자)` / `play 소리` | |
+| `play 소리 pan 식` | 들리는 자리: 왼쪽 -100 ~ 오른쪽 100. 벗어날 수 있으면 검수가 거절한다 |
 | `play 음악` / `stop music` | 배경 음악을 바꾼다 / 끈다. 이미 나오는 음악이면 그대로 이어진다 |
 | `restart look` / `flash look #white for 8` / `blink look for 60` | 애니메이션을 처음부터 / 한 색으로 반짝임 / 깜빡임 ([보이는 것](#보이는-것-타일-카메라-정렬-애니메이션)) |
 | `assert 식` | 증명하고, 뒤에서 사실로 쓴다 |
@@ -271,7 +272,7 @@ draw {
 
 ## 소리
 
-`sound 이름 { preset: Coin }` 이면 된다. 소리 하나가 하는 일에 맞는 것을 고르고, 다르게 하고 싶은 값만 덧붙인다: `sound ruby { preset: Coin, freq: 1300, volume: 40 }`.
+`sound 이름 { preset: Coin }` 이면 된다. 소리 하나가 하는 일에 맞는 것을 고르고, 다르게 하고 싶은 값만 덧붙인다: `sound ruby { preset: Coin, freq: 1300, volume: 60 }`.
 
 `Pickup` 줍기 · `Coin` 동전(두 음) · `Jump` 뛰기 · `Hit` 맞음 · `Explosion` 폭발 · `Laser` 쏘기 · `Powerup` 강해짐, 이김 · `Death` 죽음 · `Confirm` 고름 · `Cancel` 취소
 
@@ -279,17 +280,26 @@ draw {
 |---|---|---|
 | `freq` `slide` | 20~8000, -8000~8000 | 시작하는 높이(Hz), 끝날 때까지 바뀌는 만큼 |
 | `ms` `attack` `sustain` | 5~3000, 0~3000 | 길이, 커지는 동안, 다 커진 채로 있는 동안. 나머지는 줄어든다. preset 의 `ms` 만 바꾸면 나머지 때도 같은 비율로 바뀐다 |
+| `decay` `level` `curve` | 0~3000, 0~100, 1~8 | 다 커진 뒤 `level`% 로 내려가는 동안(그 크기로 `sustain` 동안 머문다), 줄어드는 모양(1 곧게, 클수록 처음에 빨리) |
+| `slide_ms` `slide_curve` | 0~3000, 1~8 | 높이가 바뀌는 동안(안 적으면 끝까지), 굽은 정도 |
 | `volume` `noise` | 0~100 | 크기, 섞이는 잡음 |
-| `wave` `duty` | `Square Triangle Saw Sine`, 5~95 | 파형, 네모파의 폭(%) |
+| `wave` `duty` | `Square Triangle Saw Sine Noise`, 5~95 | 파형, 네모파의 폭(%) |
 | `jump` `jump_at` | -8000~8000, 0~3000 | `jump_at` 밀리초에 이만큼 높이가 뛴다(동전의 두 번째 음) |
 | `vibrato` `vibrato_rate` | 0~2000, 1~50 | 떨리는 폭(Hz), 1초에 떨리는 수 |
 | `low_pass` `high_pass` | 0~20000 | 이보다 높은 / 낮은 소리를 깎는다. 0이면 안 깎는다 |
+| `sweep` `resonance` | -20000~20000, 0~100 | `low_pass` 가 끝까지 바뀌는 만큼, 그 자리를 세우는 정도 |
+| `grain` `seed` | 0~400, 0~65535 | 1초에 튀는 알갱이의 수(파편, 불티), 잡음의 씨앗 |
+| `pan` | -100~100 | 왼쪽 ~ 오른쪽 |
+| `reverb` `wet` | `Dry Room Hall Cave Echo`, 0~100 (30) | 울리는 곳(없음, 방, 홀, 동굴, 메아리)과 세기 |
 | `priority` | 0~9 (5) | 자리가 모자랄 때 남는 차례 |
 
+- `layer { .. }`: 겹치는 층. `sound clang { preset: Hit  layer { wave: Sine, pitch: 540, ms: 90, volume: 60 } }`. 바탕 말고 일곱까지이고 preset 의 층(둘~여섯)도 센다. 위의 값에 `at`(시작하는 ms), `pitch`(바탕 높이의 %, 10~1000), `volume`(바탕이 100, 0~200)을 더해 쓴다. 안 적으면 높이와 파형은 바탕을 따르고 끝까지 울린다. `preset reverb wet priority` 는 소리 전체의 것이라 층에 적지 못한다. 층을 더해도 소리의 크기는 `volume` 그대로다.
+- 층이 있는 preset 에 적은 `attack` `low_pass` `high_pass` 는 층까지 합친 소리 전체에 걸리고, `freq` 를 적으면 층의 높이도 따라간다(`Explosion` 과 `Death` 의 낮은 쿵만 그대로다). 옛 preset 소리(층이 없던 것)가 좋으면 `docs/SOUND_DESIGN_GUIDE.md` 의 숫자를 그대로 적는다.
+- `play boom pan (foe.x - 160) * 100 / 160`: 소리가 나는 쪽. 스피커가 하나이면 자리와 상관없이 같은 소리다. 잦은 소리에는 `reverb` 를 쓰지 않는다(겹치면 흐려진다).
 - 효과음은 여덟까지 함께 울리고, 같은 소리는 셋까지다. 모자라면 덜 중요한 것(`priority`), 그다음 오래된 것이 자리를 내준다. 더 중요한 것만 울리고 있으면 새 소리가 나지 않는다. 총알처럼 잦은 소리는 `priority` 를 낮추고, 놓치면 안 되는 소리(죽음, 이김)는 높인다.
 - `mixer { master: 식  music: 식  sfx: 식 }`: 음량(0~100). 적지 않은 것은 100. 상태로 적으면 게임이 음량을 정한다. 음악은 `master x music`, 효과음은 `master x sfx`. 바꿔도 음악은 처음부터 다시 나오지 않는다. 효과음과 음악의 `volume` 은 만든 이가 정한 소리끼리의 크기이고, `mixer` 는 게임 중에 바뀌는 크기다.
 - `play` 와 `mixer` 는 규칙이나 상태를 바꾸지 못한다. 소리 장치가 없어도 게임은 똑같이 돈다.
-- 만든 소리는 `moru sound` 로 wav 파일로 뽑아 사람에게 들려준다. **AI는 듣지 못한다**: 길이, 크기, 높이, 언제 울렸는지는 도구가 재지만 듣기 좋은지는 사람이 정한다.
+- 만든 소리는 `moru sound -o 폴더` 로 wav 파일로 뽑아 사람에게 들려준다. **AI는 듣지 못한다**: 길이, 크기, 높이, 언제 울렸는지는 도구가 재지만 듣기 좋은지는 사람이 정한다.
 
 아래는 이어지는 연못, 움직이는 물, 그림자, 빛, 소리, 음량이 모두 있는 하나의 게임이다.
 

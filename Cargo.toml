@@ -25,6 +25,10 @@ harness = false
 name = "render"
 harness = false
 
+[[bench]]
+name = "sound"
+harness = false
+
 # 진짜 소리 장치가 있어야 하는 시험. 통과와 생략을 갈라 적으려고 따로 만든 틀이다
 [[test]]
 name = "device"

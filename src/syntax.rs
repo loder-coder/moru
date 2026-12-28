@@ -179,7 +179,8 @@ pub enum SX {
     Assert(Ex),
     Assume(Ex, String),
     Do(String, Vec<Ex>),
-    Play(String),
+    /// 이름과, 효과음이 들리는 자리
+    Play(String, Option<Ex>),
     /// stop music
     Hush,
     Draw(String, Vec<Arg>),
@@ -343,7 +344,8 @@ pub enum Item {
     Sprite(String, Names),
     /// 이름, art/ 의 파일, 잘라 낼 자리 (x, y, w, h)
     Picture(String, String, Vec<Ex>),
-    Sound(String, Vec<(String, Ex)>),
+    /// 바탕의 값들과, 겹치는 층마다의 값들
+    Sound(String, Vec<(String, Ex)>, Vec<(Loc, Vec<(String, Ex)>)>),
     Music(String, Vec<(String, Note)>),
     Camera(CameraX),
     /// 전체, 음악, 효과음의 음량: 이름과 식
@@ -883,7 +885,13 @@ impl Parser {
             }
             "play" => {
                 self.next();
-                SX::Play(self.name()?)
+                let n = self.name()?;
+                // pan 은 예약어가 아니다: 다음 줄이 `pan = 3` 이면 그 이름의 대입이다
+                let at = self.kw("pan") && !matches!(self.ahead(1), Tok::P("=" | "+=" | "-=" | "[" | "."));
+                if at {
+                    self.next();
+                }
+                SX::Play(n, if at { Some(self.expr()?) } else { None })
             }
             "stop" if matches!(self.ahead(1), Tok::Id(w) if w == "music") => {
                 self.next();
@@ -1338,14 +1346,26 @@ impl Parser {
             "sound" => {
                 let n = self.name()?;
                 self.want("{").map_err(|d| d.hint(format!("sound {n} {{ preset: Coin }} 또는 sound {n} {{ freq: 600, slide: 200, ms: 120, volume: 40, noise: 0 }}")))?;
-                let mut v = vec![];
+                let (mut v, mut layers) = (vec![], vec![]);
                 while !self.eat("}") {
+                    let l = self.loc();
                     let k = self.name()?;
-                    self.want(":")?;
-                    v.push((k, self.expr()?));
+                    if k == "layer" && self.eat("{") {
+                        let mut v = vec![];
+                        while !self.eat("}") {
+                            let k = self.name()?;
+                            self.want(":")?;
+                            v.push((k, self.expr()?));
+                            self.eat(",");
+                        }
+                        layers.push((l, v));
+                    } else {
+                        self.want(":")?;
+                        v.push((k, self.expr()?));
+                    }
                     self.eat(",");
                 }
-                Item::Sound(n, v)
+                Item::Sound(n, v, layers)
             }
             "fn" => {
                 let name = self.name()?;

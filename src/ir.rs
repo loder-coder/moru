@@ -138,7 +138,8 @@ pub enum S {
     Assert(E),
     Assume(E, String),
     Do(usize, Vec<E>),
-    Play(usize),
+    /// 효과음을 튼다. 뒤의 것은 들리는 자리 (왼쪽 -100 ~ 오른쪽 100). 수이거나, 범위를 증명한 이름이다
+    Play(usize, Option<E>),
     /// 배경 음악을 바꾼다. None이면 끈다
     Music(Option<usize>),
     Draw(Draw, Vec<E>, Vec<Part>),
@@ -290,7 +291,40 @@ pub struct Shape {
     pub high_pass: i64,
     /// 자리가 모자랄 때 큰 쪽이 남는다 (0~9)
     pub priority: i64,
+
+    // ── 넓힌 합성기의 값. 모두 PLAIN 그대로이면 옛 합성기가 옛 파형을 표본까지 같게 만든다 ──
+    /// slide 가 끝나는 때 (밀리초. 0 이면 소리의 끝)와 굽은 정도 (1 은 곧게, 클수록 처음에 빨리)
+    pub slide_ms: i64,
+    pub slide_curve: i64,
+    /// 다 커진 뒤 decay 밀리초에 걸쳐 level % 로 내려가 sustain 동안 머문다. curve 는 줄어드는 모양 (1 은 곧게)
+    pub decay: i64,
+    pub level: i64,
+    pub curve: i64,
+    /// low_pass 가 끝까지 바뀌는 양 (Hz) 과, 깎는 자리를 세우는 정도 (0~100. 0 이면 옛 거르개)
+    pub sweep: i64,
+    pub resonance: i64,
+    /// 잡음의 씨앗 (0 이면 층의 차례에서 저절로) 과, 1초에 튀는 알갱이의 수 (0 이면 고르게)
+    pub seed: i64,
+    pub grain: i64,
+    /// 왼쪽 -100 ~ 가운데 0 ~ 오른쪽 100
+    pub pan: i64,
+    /// 되울리는 곳과 그 세기 (%)
+    pub reverb: Space,
+    pub wet: i64,
+    /// 바탕에 겹치는 층들. 미리 하나로 합쳐 두므로 층이 몇이든 울리는 자리는 하나다
+    pub layers: [Option<Tone>; LAYERS],
+    /// 층까지 합친 소리 전체에 거는 것. 층이 있는 preset 에 적은 attack, low_pass, high_pass 가 여기로 온다
+    pub whole: Whole,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Whole {
+    pub attack: i64,
+    pub low_pass: i64,
+    pub high_pass: i64,
+}
+/// 바탕 말고 겹칠 수 있는 층의 수
+pub const LAYERS: usize = 7;
+
 impl Shape {
     pub const PLAIN: Shape = Shape {
         freq: 440,
@@ -309,8 +343,115 @@ impl Shape {
         low_pass: 0,
         high_pass: 0,
         priority: 5,
+        slide_ms: 0,
+        slide_curve: 1,
+        decay: 0,
+        level: 100,
+        curve: 1,
+        sweep: 0,
+        resonance: 0,
+        seed: 0,
+        grain: 0,
+        pan: 0,
+        reverb: Space::Dry,
+        wet: 0,
+        layers: [None; LAYERS],
+        whole: Whole { attack: 0, low_pass: 0, high_pass: 0 },
+    };
+    /// 옛 열쇠만 쓴 소리인가. 자리(pan)와 울림은 파형을 바꾸지 않으므로 보지 않는다
+    pub fn old(&self) -> bool {
+        let Shape { slide_ms, slide_curve, decay, level, curve, sweep, resonance, seed, grain, layers, whole, .. } = Shape::PLAIN;
+        self.wave != Wave::Noise && *self == Shape { slide_ms, slide_curve, decay, level, curve, sweep, resonance, seed, grain, layers, whole, ..*self }
+    }
+}
+
+/// 층 하나: 저마다의 파형, 높이, 크기의 변화, 자리. 바탕도 이것으로 바꾸어 만든다
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Tone {
+    /// 소리가 시작하고 이만큼 뒤에, 이만큼 동안 (밀리초)
+    pub at: i64,
+    pub ms: i64,
+    /// 가장 큰 표본의 크기. 바탕이 100 이다
+    pub volume: i64,
+    /// 제 높이 (Hz). 0 이면 바탕의 높이를 pitch % 로 따라간다
+    pub freq: i64,
+    pub pitch: i64,
+    pub slide: i64,
+    pub slide_ms: i64,
+    pub slide_curve: i64,
+    pub jump: i64,
+    pub jump_at: i64,
+    pub vibrato: i64,
+    pub vibrato_rate: i64,
+    pub wave: Wave,
+    /// 0 이면 바탕과 같다
+    pub duty: i64,
+    pub noise: i64,
+    pub seed: i64,
+    pub grain: i64,
+    pub attack: i64,
+    pub decay: i64,
+    pub level: i64,
+    pub sustain: i64,
+    pub curve: i64,
+    pub low_pass: i64,
+    pub sweep: i64,
+    pub resonance: i64,
+    pub high_pass: i64,
+    /// 소리의 pan 에 더한다
+    pub pan: i64,
+    /// 때들을 적을 때 본 소리의 길이. 소리의 ms 를 바꾸면 같은 비율로 늘고 준다. 0 이면 적은 그대로다
+    pub of: i64,
+}
+impl Tone {
+    pub const PLAIN: Tone = Tone {
+        at: 0,
+        ms: 100,
+        volume: 100,
+        freq: 0,
+        pitch: 100,
+        slide: 0,
+        slide_ms: 0,
+        slide_curve: 1,
+        jump: 0,
+        jump_at: 0,
+        vibrato: 0,
+        vibrato_rate: 8,
+        wave: Wave::Same,
+        duty: 0,
+        noise: 0,
+        seed: 0,
+        grain: 0,
+        attack: 0,
+        decay: 0,
+        level: 100,
+        sustain: 0,
+        curve: 1,
+        low_pass: 0,
+        sweep: 0,
+        resonance: 0,
+        high_pass: 0,
+        pan: 0,
+        of: 0,
     };
 }
+
+/// 소리의 바탕과 층이 함께 갖는 값
+macro_rules! shared {
+    ($($f:ident)*) => {
+        impl Shape {
+            /// 바탕을 층 하나로 본 것
+            pub fn base(&self) -> Tone {
+                Tone { $($f: self.$f,)* ..Tone::PLAIN }
+            }
+            pub fn with(self, t: &Tone) -> Shape {
+                Shape { $($f: t.$f,)* ..self }
+            }
+        }
+    };
+}
+shared!(freq slide ms noise wave duty attack sustain jump jump_at vibrato vibrato_rate low_pass high_pass slide_ms slide_curve decay level curve sweep resonance seed grain pan);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Wave {
     /// wave 를 적지 않은 소리: 다듬지 않은 네모파
@@ -319,6 +460,19 @@ pub enum Wave {
     Triangle,
     Saw,
     Sine,
+    /// 표본마다 새로 뽑는 잡음. `noise` 는 한 바퀴에 한 번 뽑아 거칠다
+    Noise,
+    /// wave 를 적지 않은 층: 바탕과 같다
+    Same,
+}
+/// 효과음이 되울리는 곳
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Space {
+    Dry,
+    Room,
+    Hall,
+    Cave,
+    Echo,
 }
 /// 배경 음악. 한 칸은 16분음표 하나다.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -746,7 +900,8 @@ pub fn exprs<'a>(b: &'a [St], f: &mut dyn FnMut(&'a E)) {
                     }
                 });
             }
-            S::Kill(_) | S::Clear(_) | S::Play(_) | S::Music(_) => {}
+            S::Play(_, at) => at.iter().for_each(&mut *f),
+            S::Kill(_) | S::Clear(_) | S::Music(_) => {}
         }
     }
 }

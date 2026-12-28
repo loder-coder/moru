@@ -1,19 +1,21 @@
 # 보이는 것과 들리는 것을 만드는 코드(정렬, 카메라, 타일, 애니메이션, 섞기, 소리)에 결함을 심고 시험이 잡는지 본다.
 # 보는 시험은 tests/render.rs, tests/tiles.rs(이음·도는 타일·흩뿌림), tests/sound.rs 와 src/sound.rs(소리·음량)이다.
+# 이름이 _pinned 로 끝나는 시험은 파형의 해시만 본다. 그것으로만 잡히면 "해시만" 이라고 적는다: 무엇이 틀렸는지 말해 주는 시험이 없다는 뜻이다.
 # "증명:" 은 엔진이 풀어 쓴 문장을 증명기가 빠뜨리는 결함이고, src/tests.rs 의 무작위 프로그램 시험이 잡아야 한다.
 #
-#   python tools/plant_render.py            프로젝트 폴더에서. 2분 안쪽
+#   python tools/plant_render.py            프로젝트 폴더에서. 3분 안쪽
 #   python tools/plant_render.py 카메라      이름에 그 말이 들어간 것만
 #
 # 결함을 하나씩 심고 다시 컴파일하는 대신, 모두 스위치로 넣어 한 번만 빌드하고 MORU_PLANT 로 하나씩 켠다.
 # 원본은 건드리지 않고 target/plant_render 의 사본에서만 작업한다.
-import json, os, shutil, subprocess, sys, time
+import ctypes, json, os, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.stdout.reconfigure(encoding="utf-8")
 src = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 work = os.path.join(src, "target", "plant_render")
 SCENE, VIS, CODE, CHECK, SESSION, IR, VC, DRAW, SOUND, HEAR = "src/scene.rs", "src/check/visual.rs", "src/code.rs", "src/check.rs", "src/session.rs", "src/ir.rs", "src/vc.rs", "src/render.rs", "src/sound.rs", "src/check/audible.rs"
+VOICE, SPACE, REEL, VM, PLAY, MAIN = "src/sound/voice.rs", "src/sound/space.rs", "src/sound/audition.rs", "src/vm.rs", "src/play.rs", "src/main.rs"
 
 # 이름, 파일, 자리(하나뿐이어야 한다), 자리 안에서 바꿀 식, 틀린 식
 PLANTS = [
@@ -106,7 +108,55 @@ PLANTS = [
     ("소리: 장치가 없으면 음악이 멈춰 있음", SOUND, "map_or(0, |w| (p.at + n) % w.len());", "(p.at + n) % w.len()", "p.at"),
     ("음량: 바뀐 상태를 안 따라감", CHECK, "self.p.systems.extend(loudness);", "extend(loudness)", None),
     ("음량: 저장된 값으로 켜면 처음에 틀림", HEAR, "        self.p.start.stmts.push(set);", "push(set)", None),
-    ("음량: 길이를 바꿔도 때가 그대로", HEAR, "*slot = was * s.ms / b.ms;", "was * s.ms / b.ms", "was"),
+    ("음량: 길이를 바꿔도 때가 그대로", HEAR, "*slot = was * ms / b.ms;", "was * ms / b.ms", "was"),
+    ("소리: 층이 제 때를 안 기다림", SOUND, "let from = span(t.at).min(n) as usize;", "span(t.at)", "0"),
+    ("소리: 층이 바탕의 처음 높이부터 따라감", VOICE, "height(base, base.freq << 16, start + i, whole)", "start + i", "i"),
+    ("소리: 층의 pitch 를 안 봄", VOICE, ", whole) * t.pitch / 100 }", "t.pitch", "100"),
+    ("소리: 층의 크기를 안 봄", VOICE, "let full = ONE * t.volume.max(0) / 100;", "t.volume.max(0)", "100"),
+    ("소리: 층이 바탕의 파형을 안 따름", VOICE, "if t.wave == Wave::Same { base.wave }", "base.wave", "Wave::Square"),
+    ("소리: 층의 때가 소리의 길이를 안 따름", SOUND, "if t.of > 0 && v > 0 {", "t.of > 0", "false"),
+    ("소리: 겹쳐 커진 곳을 그대로 둠", SOUND, "*v = v.map(|x| voice::mul(x, gain));", "gain", "ONE"),
+    ("소리: 적은 씨앗을 안 봄", VOICE, "if t.seed > 0 { t.seed as u32 }", "t.seed > 0", "false"),
+    ("소리: 층마다 같은 잡음", VOICE, "else { nth as u32 + 1 };", "nth as u32 + 1", "1"),
+    ("소리: level 로 안 내려감", VOICE, "let decay = if level < ONE {", "level < ONE", "false"),
+    ("소리: 줄어드는 모양이 안 굽음", VOICE, "n - flat, t.curve))", "t.curve", "1"),
+    ("소리: 갑자기 시작함", VOICE, "let rise = span(t.attack).max(RISE).min(n);", "span(t.attack).max(RISE)", "span(t.attack).max(1)"),
+    ("소리: 층의 끝을 조용하게 하지 않음", VOICE, "span(t.sustain)).min(n - EDGE)", "n - EDGE", "n"),
+    ("소리: 높이가 정한 때에 안 멈춤", VOICE, "let over = if t.slide_ms > 0 {", "t.slide_ms > 0", "false"),
+    ("소리: 높이가 안 굽음", VOICE, "(ONE - fall(i, over, t.slide_curve)) / 256;", "t.slide_curve", "1"),
+    ("소리: 거르개가 안 미끄러짐", VOICE, "(t.low_pass + mul(t.sweep, ONE - fall(i, n, t.curve)))", "mul(t.sweep, ONE - fall(i, n, t.curve))", "0"),
+    ("소리: 거르개를 안 세움", VOICE, "let k = (1414 - 13 * resonance.min(100)) * ONE / 1000;", "resonance.min(100)", "0"),
+    ("소리: 한쪽으로 치우침", VOICE, "* (2 * duty - 100),", "(2 * duty - 100)", "0"),
+    ("소리: 알갱이로 안 나눔", VOICE, "        if t.grain > 0 {", "t.grain > 0", "false"),
+    ("소리: 잡음을 안 섞음", VOICE, "v = (v * (100 - t.noise) + mean * t.noise) / 100;", "(v * (100 - t.noise) + mean * t.noise) / 100", "v"),
+    ("소리: 전체에 건 attack 을 잊음", VOICE, "let rise = span(w.attack);", "span(w.attack)", "0"),
+    ("소리: 층 있는 preset 을 어둡게 하면 바탕만 어두움", HEAR, 'if given("low_pass") && s.low_pass > 0 &&', "s.low_pass > 0", "false"),
+    ("소리: reverb 만 적으면 안 울림", HEAR, "            s.wet = WET;", "WET", "0"),
+    ("자리: 왼쪽과 오른쪽이 바뀜", SOUND, "*o = [press(mid - side), press(mid + side)];", "[press(mid - side), press(mid + side)]", "[press(mid + side), press(mid - side)]"),
+    ("자리: 스피커가 하나이면 한쪽만 들림", SOUND, "*o = press(self.loud(s)[0]);", "self.loud(s)[0]", "{ let [mid, side] = self.loud(s); mid + side }"),
+    ("자리: 층의 pan 을 안 봄", SOUND, "o[1] + v * t.pan / 100]", "t.pan", "0"),
+    ("자리: 소리의 pan 이 층에 안 더해짐", SOUND, "let pan = (t.pan + s.pan).clamp(-100, 100);", "(t.pan + s.pan)", "t.pan"),
+    ("자리: 옛 열쇠만 쓴 소리의 pan 을 안 봄", SOUND, "(*v as i64 * s.pan / 100) as i16", "s.pan", "0"),
+    ("자리: 틀 때 적은 pan 을 안 봄", SOUND, "(side * (100 - p.pan.abs()) + v * p.pan) / 100", "v * p.pan", "0"),
+    ("자리: 하나로 친 소리들의 첫 자리만 봄", SOUND, "self.start(*n, sum / count);", "sum / count", "{ let _ = (sum, count); at(i) }"),
+    ("자리: 사라지는 소리의 좌우는 안 사라짐", SOUND, "map_or(0, |v| *v as i64 * k / FADE);", "*v as i64 * k / FADE", "*v as i64"),
+    ("자리: 게임이 적은 pan 을 안 넘김", VM, "self.pans.push(at);", "at", "0"),
+    ("자리: 지난 틱의 pan 이 남음", VM, "        self.pans.clear();", "clear", None),
+    ("자리: pan 의 범위를 증명하지 않음", HEAR, "St { k: S::Let(slot, ty, v), loc }", "ty", "None"),
+    ("되울림: 동굴이 방과 같음", SPACE, "Space::Cave => &CAVE,", "&CAVE", "&ROOM"),
+    ("되울림: wet 을 안 봄", SOUND, "to[i] += v * *k / 100;", "*k", "100"),
+    ("되울림: 안 멎음", SPACE, "self.left.saturating_sub(1)", "self.left.saturating_sub(1)", "self.left"),
+    ("되울림: 웅웅거림", SPACE, "* LOW_CUT / UNIT]", "LOW_CUT", "UNIT"),
+    ("되울림: 높은 소리가 안 사라짐", SPACE, "(l.old() * self.plan.bright + *d * (UNIT - self.plan.bright)) / UNIT", "self.plan.bright", "UNIT"),
+    ("되울림: 소리마다 곳을 새로 둠", SOUND, "if !places.iter().any(|p| p.0 == reverb) {", "places.iter().any(|p| p.0 == reverb)", "false"),
+    ("되울림: 소리를 못 내는 동안 멈춤", SOUND, "while n > 0 && (", "n > 0", "false"),
+    ("되울림: 다 울리기 전에 끝났다고 봄", SOUND, "self.on.is_empty() && !self.places.iter().any(|p| p.1.busy())", "self.places.iter().any(|p| p.1.busy())", "false"),
+    ("장치: 좌우 장치에 한 줄로 섞은 것을 넣음", PLAY, "                    if wide {\n                        lock(mixer).wide(out);", "wide", "false"),
+    ("장치: 좌우를 따로 세어 두 배 빠르다고 함", PLAY, "if wide { 2 } else { 1 }", "wide", "false"),
+    ("듣기: 안내의 시각이 1초 늦음", REEL, "        self.0.extend(sound);\n        at\n", "        at\n", None),
+    ("듣기: 옛것과 새것이 바뀜", REEL, "[&CLASSIC[i].1, &PRESETS[i].1].map(listen)", "[&CLASSIC[i].1, &PRESETS[i].1]", "[&PRESETS[i].1, &CLASSIC[i].1]"),
+    ("듣기: 사람이 적은 안내를 덮어씀", MAIN, "std::fs::read(&file).is_ok_and(|b| b != data)", "std::fs::read(&file).is_ok_and(|b| b != data)", "false"),
+    ("듣기: 좌우가 있는 소리를 한 줄로 저장", MAIN, "wide(&s.shape).unwrap_or_else(", "wide(&s.shape)", "None"),
     ("증명: 반복 안의 묶음이 바꾼 것을 잊음", VC, "S::Scope(_, _, body) => self.mods(body, locals, m, inner),", "S::Scope", None),
     ("증명: 묶음 안의 문장을 건너뜀", VC, "                self.block(w, body);\n            }\n", "self.block", None),
 ]
@@ -115,6 +165,8 @@ SPECIAL = {
     "이음: 함께 이어지는 칸을 잊음": ("ids.iter().copied().chain(self.cells(with, kind)).map(|k| k.0).collect();", "ids.iter().copied().chain(self.cells(with, kind)).map(|k| k.0).take(if crate::plant(N) { ids.len() } else { usize::MAX }).collect();"),
     "음량: 바뀐 상태를 안 따라감": ("self.p.systems.extend(loudness);", "if !crate::plant(N) { self.p.systems.extend(loudness); }"),
     "음량: 저장된 값으로 켜면 처음에 틀림": ("        self.p.start.stmts.push(set);", "        if !crate::plant(N) { self.p.start.stmts.push(set); }"),
+    "자리: 지난 틱의 pan 이 남음": ("        self.pans.clear();", "        if !crate::plant(N) { self.pans.clear(); }"),
+    "듣기: 안내의 시각이 1초 늦음": ("        self.0.extend(sound);\n        at\n", "        self.0.extend(sound);\n        at + crate::plant(N) as i64\n"),
     "증명: 반복 안의 묶음이 바꾼 것을 잊음": ("| S::Scope(_, _, body) => self.mods(body, locals, m, inner),", "=> self.mods(body, locals, m, inner), S::Scope(..) if crate::plant(N) => {} S::Scope(_, _, body) => self.mods(body, locals, m, inner),"),
     "증명: 묶음 안의 문장을 건너뜀": ("                for e in es {\n                    self.ev(w, e);\n                }\n                self.block(w, body);", "                for e in es {\n                    self.ev(w, e);\n                }\n                if !crate::plant(N) { self.block(w, body); }"),
     "정렬: 같은 깊이의 순서가 거꾸로": ("self.keys.push(key(pen.layer, depth, self.queue.len()));", "self.keys.push(key(pen.layer, if crate::plant(N) { depth * 1024 - self.queue.len() as i64 } else { depth }, self.queue.len()));"),
@@ -139,7 +191,7 @@ for i, (name, file, at, a, b) in enumerate(PLANTS, 1):
     if texts[file].count(at) != 1:
         lost.append(f"{name} ({texts[file].count(at)}곳)")
         continue
-    texts[file] = texts[file].replace(at, new)
+    texts[file] = texts[file].replace(at, new.replace("crate::plant", "moru::plant") if file == MAIN else new)
 if lost:
     sys.exit("자리를 못 찾음: " + ", ".join(lost))
 for f, s in texts.items():
@@ -156,10 +208,27 @@ if len(exe) != 4:
 print(f"빌드 {time.time() - t:.0f}초", flush=True)
 
 
+def fence(size):
+    """시험 하나가 쓸 수 있는 메모리를 정하고, 이 도구가 멈추면 띄운 시험도 함께 끝나게 한다 (Windows 의 job).
+    끝나지 않는 되풀이를 만드는 결함이 컴퓨터의 메모리를 다 쓴 일이 있다."""
+    if os.name != "nt":
+        return
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = ctypes.c_void_p
+    limits = (ctypes.c_uint64 * 18)()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (64비트)
+    limits[2], limits[14] = 0x100 | 0x2000, size  # PROCESS_MEMORY | KILL_ON_JOB_CLOSE, ProcessMemoryLimit
+    job = ctypes.c_void_p(k.CreateJobObjectW(None, None))
+    if not (k.SetInformationJobObject(job, 9, limits, ctypes.sizeof(limits)) and k.AssignProcessToJobObject(job, ctypes.c_void_p(k.GetCurrentProcess()))):
+        sys.exit(f"메모리 한도를 걸지 못함 ({ctypes.get_last_error()})")
+
+
+fence(2 << 30)
+
+
 def run(i):
     name = PLANTS[i - 1][0].split(":")[0] if i else ""
-    render, tiles, sound, tones = [exe["render"], "--test-threads=3"], [exe["tiles"], "--test-threads=3"], [exe["sound"]], [exe["moru"], "sound::"]
-    todo = {"증명": [[exe["moru"], "playback_and_cameras"]], "소리": [sound, tones], "음량": [sound], "이음": [tiles], "도는 타일": [tiles], "흩뿌림": [tiles], "": [render, tiles, sound, tones]}.get(name, [render])
+    render, tiles, sound, tones = [[exe[k], *only, "--test-threads=3"] for k, *only in (["render"], ["tiles"], ["sound"], ["moru", "sound::"])]
+    todo = {"증명": [[exe["moru"], "playback_and_cameras"]], "소리": [sound, tones], "자리": [sound, tones], "되울림": [sound, tones], "듣기": [sound, tones], "장치": [[exe["moru"], "play::"]], "음량": [sound], "이음": [tiles], "도는 타일": [tiles], "흩뿌림": [tiles], "": [render, tiles, sound, tones]}.get(name, [render])
     failed = []
     for cmd in todo:
         try:
@@ -167,15 +236,17 @@ def run(i):
         except subprocess.TimeoutExpired:
             failed.append("시간 초과")
             continue
-        failed += [l.split()[1] for l in r.stdout.decode("utf-8", "replace").splitlines() if l.startswith("test ") and l.endswith("FAILED")]
+        bad = [l.split()[1] for l in r.stdout.decode("utf-8", "replace").splitlines() if l.startswith("test ") and l.endswith("FAILED")]
+        failed += bad or ["시험이 죽음"] * (r.returncode != 0)
     return i, failed
 
 
 want = sys.argv[1:]
 todo = [0] + [i for i, p in enumerate(PLANTS, 1) if not want or any(w in p[0] for w in want)]
 caught = 0
-with ThreadPoolExecutor(2) as ex:
+with ThreadPoolExecutor(max(2, os.cpu_count() // 4)) as ex:
     for i, failed in ex.map(run, todo):
         caught += bool(failed) and i > 0
-        print("기준" if i == 0 else "잡음" if failed else "놓침", PLANTS[i - 1][0] if i else "(결함 없음)", "|", ", ".join(failed[:3]) + (f" 외 {len(failed) - 3}" if len(failed) > 3 else ""), flush=True)
+        by_hash = bool(failed) and all(f.endswith("_pinned") for f in failed)
+        print("기준" if i == 0 else "해시만" if by_hash else "잡음" if failed else "놓침", PLANTS[i - 1][0] if i else "(결함 없음)", "|", ", ".join(failed[:3]) + (f" 외 {len(failed) - 3}" if len(failed) > 3 else ""), flush=True)
 print(f"{len(todo) - 1}종 중 {caught}종 잡음 ({time.time() - t:.0f}초)")

@@ -51,6 +51,7 @@ fn main() {
             bad.push(what);
         }
     };
+    println!("  알림 장치에 {} 내보낸다", if a.health.wide.load(Relaxed) { "좌우를 따로" } else { "한 줄로(mono)" });
     // 게임처럼 틱마다 소리를 준다. 음량은 0
     let (t, from) = (Instant::now(), a.health.sent.load(Relaxed));
     let mut most = 0.0f64;
