@@ -123,6 +123,9 @@ jobs:
           "MORU_NEED_SYMLINK=1" >> $env:GITHUB_ENV
       - run: cargo test --release --locked --lib --bins --tests
       - run: cargo build --release --locked
+      # GitHub 의 Windows 는 관리자로 돈다. 그러면 WebView2 가 시험이 주는 환경 변수를 무시하므로 같은 값을 정책으로 준다.
+      # 정책의 값은 Studio 가 스스로 주는 값(네트워크 막기) 뒤에 붙는다
+      - run: reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /f /v moru-studio.exe /t REG_SZ /d "--remote-debugging-port=9351"
       - run: node tests/window.mjs
 
   passed:

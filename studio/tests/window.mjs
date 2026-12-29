@@ -6,6 +6,8 @@
 //
 // 한글은 브라우저의 조합 이벤트까지만 본다(Input.imeSetComposition). 진짜 Windows 입력기는 사람이 쳐 봐야 한다.
 // 폴더를 고르는 창은 Windows 의 것이라 여기서 누르지 않는다.
+//
+// 관리자로 돌리면 WebView2 가 아래의 환경 변수를 무시한다. 그때는 PORT 를 HKLM 의 정책으로 준다 (.github/workflows/ci.yml 의 studio)
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -20,6 +22,8 @@ const exe = resolve(process.argv[2] ?? join(here, '../target/release/moru-studio
 const pictures = process.argv[3]
 const top = mkdtempSync(join(tmpdir(), 'moru-window-'))
 const nap = ms => new Promise(r => setTimeout(r, ms))
+const PORT = 9351
+const pages = () => fetch(`http://127.0.0.1:${PORT}/json`).then(r => r.json()).catch(() => null)
 
 // A 를 누르고 있으면 화면 전체가 하얗다. 가운데 칸은 마우스를 누르고 있으면 빨갛다
 const project = join(top, '한글 폴더')
@@ -35,18 +39,25 @@ write('src/game.moru', GAME)
 write('spec/spec.moru', 'intent BEST "기록은 줄지 않는다"\nrule grows for BEST: step best >= old(best)\n')
 
 /** 띄운 Studio 하나와 이야기하는 길 */
-async function studio(port, ...args) {
+async function studio(...args) {
+  // 앞에 띄운 Studio 의 브라우저가 다 꺼진 뒤에 띄운다
+  for (let i = 0; i < 40 && await pages(); i++) await nap(250)
+  assert.equal(await pages(), null, `${PORT} 을 다른 것이 쓰고 있음`)
   const app = spawn(exe, args, {
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: join(top, 'web') },
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, WEBVIEW2_USER_DATA_FOLDER: join(top, 'web') },
     stdio: ['ignore', 'inherit', 'inherit'],
   })
   const gone = new Promise(r => app.once('exit', r))
   let page
-  for (let i = 0; i < 120 && !page; i++) {
+  for (let i = 0; i < 120 && !page && app.exitCode === null; i++) {
     await nap(250)
-    page = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json()).then(l => l.find(p => p.type === 'page' && p.url.includes('tauri'))).catch(() => null)
+    page = (await pages())?.find(p => p.type === 'page' && p.url.includes('tauri'))
   }
-  assert.ok(page, 'Studio 의 화면에 닿지 못함')
+  if (!page) {
+    const why = app.exitCode !== null ? `Studio 가 ${app.exitCode} 로 끝남` : await pages() ? 'Studio 의 화면이 없음' : `${PORT} 이 열리지 않음`
+    app.kill()
+    assert.fail(`Studio 의 화면에 닿지 못함: ${why}`)
+  }
   const ws = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise(r => (ws.onopen = r))
   const waits = new Map(), wrong = []
@@ -98,7 +109,7 @@ const step = async (name, f) => {
 
 let s
 try {
-  s = await studio(9351)
+  s = await studio()
 
   await step('아무것도 열지 않으면 돌릴 수 없다', async () => {
     assert.equal(await s.js(`['play', 'stop', 'again'].every(i => document.getElementById(i).disabled)`), true)
@@ -193,7 +204,7 @@ try {
   s.app.kill()
   await s.gone
 
-  s = await studio(9352, project)
+  s = await studio(project)
   await step('프로젝트를 열면 파일, 검수, 첫 화면이 나온다', async () => {
     await s.until('검수', `document.getElementById('check').textContent.startsWith('증명')`)
     assert.equal(await s.said('name'), '한글 폴더')
@@ -281,7 +292,7 @@ try {
     s.app.kill('SIGKILL')
     await s.gone
     assert.ok(JSON.parse(readFileSync(join(project, 'proof/play.save.json'), 'utf8')).best >= 3)
-    s = await studio(9353, project)
+    s = await studio(project)
     await s.press('play')
     await s.until('실행', `document.getElementById('run').textContent.startsWith('실행 중')`)
   })
@@ -302,7 +313,7 @@ try {
   })
 
   await step('없는 폴더는 까닭을 말한다', async () => {
-    s = await studio(9354, join(top, '없는 폴더'))
+    s = await studio(join(top, '없는 폴더'))
     await s.until('까닭', `document.getElementById('trouble').textContent.includes('없는 폴더')`)
     await s.shot('6-없는-폴더')
     assert.deepEqual(s.wrong, [])
