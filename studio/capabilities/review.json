@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "review",
+  "description": "결과물을 보고, 듣고, 견주고, 검수하고, 거절하고, 주석을 다는 것. 무엇도 허락하지 않으므로 확인 창 없이 된다",
+  "windows": ["main"],
+  "permissions": [
+    "review:allow-refuse",
+    "review:allow-begin",
+    "review:allow-inspect",
+    "review:allow-artifact",
+    "review:allow-before",
+    "review:allow-picture",
+    "review:allow-compare",
+    "review:allow-hear",
+    "review:allow-hush",
+    "review:allow-still",
+    "review:allow-goto",
+    "review:allow-visit",
+    "review:allow-point",
+    "review:allow-note"
+  ]
+}

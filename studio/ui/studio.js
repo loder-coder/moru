@@ -1,19 +1,18 @@
 // Studio 의 화면. 상태는 모두 Rust 쪽(desk)에 있다. 여기서는 받은 상태를 그리고, 사람의 손짓을 넘긴다.
 // 프로젝트의 글은 남이 쓴 것일 수 있으므로 늘 글자로만 넣는다 (innerHTML 을 쓰지 않는다).
 
-const { invoke } = window.__TAURI__.core
-const $ = id => document.getElementById(id)
+import { $, answered, cover, invoke, put } from './page.js'
+import { answers } from './answers.js'
+import { pairs } from './pair.js'
+import { still } from './still.js'
+import { things } from './things.js'
+import { said } from './words.js'
+
 const canvas = $('screen')
 
 // ---- 상태
 
 let state = {}
-
-function put(id, text, kind = '') {
-  // 같은 말을 다시 넣으면 화면 낭독기가 되풀이해 읽는다
-  if ($(id).textContent !== text) $(id).textContent = text
-  $(id).className = kind
-}
 
 function show(s) {
   const was = state
@@ -26,16 +25,20 @@ function show(s) {
   canvas.hidden = !project
   files(project?.files ?? [])
   if (project?.dir !== was.project?.dir) shut()
+  for (const part of [answers, things, pairs, said, still]) part(s)
+  answered(s.answer)
 
-  const on = run.is === 'on'
+  const on = run.is === 'on', looking = run.is === 'still'
   $('play').disabled = !project || on
-  $('stop').disabled = $('again').disabled = !on
-  canvas.classList.toggle('still', !on)
+  $('stop').disabled = !on && !looking
+  $('again').disabled = !on
+  $('pause').disabled = !project || looking
+  canvas.classList.toggle('dim', !on && !looking)
   if (on && was.run?.is !== 'on') seconds = 0
   ran()
 
-  const [said, kind] = checked(project, check)
-  put('check', said, kind)
+  const [text, kind] = checked(project, check)
+  put('check', text, kind)
   put('approval', project ? approved(check?.spec) : '—')
   problems(run, check)
   hint()
@@ -46,8 +49,8 @@ let seconds = 0
 function ran() {
   const { project, run, stale, unsaved } = state
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-  let text = { off: '꺼져 있음', on: `실행 중 · ${clock}`, broken: `멈춤 · 돌리는 중에 규칙이나 안전 검사가 깨짐 (${run.tick}틱)`, failed: `돌리지 못함 · ${run.why}` }[run.is]
-  if (stale) text += ' · 파일이 바뀌었습니다. 다시 시작하면 새 코드로 돕니다'
+  let text = { off: '꺼져 있음', on: `실행 중 · ${clock}`, still: '멈추고 살펴보는 중', broken: `멈춤 · 돌리는 중에 규칙이나 안전 검사가 깨짐 (${run.tick}틱)`, failed: `돌리지 못함 · ${run.why}` }[run.is]
+  if (stale) text += run.is === 'still' ? ' · 파일이 바뀌었습니다. 새 코드로 다시 보기를 누르면 같은 순간을 다시 봅니다' : ' · 파일이 바뀌었습니다. 다시 시작하면 새 코드로 돕니다'
   if (unsaved) text += ` · 저장 파일을 쓰지 못함: ${unsaved}`
   put('run', project ? text : '—', run.is === 'broken' || run.is === 'failed' ? 'bad' : '')
 }
@@ -106,13 +109,35 @@ async function read(name) {
   $('text').textContent = text
   $('lines').textContent = text.split('\n').map((_, i) => i + 1).join('\n')
   $('sheet').scrollTop = 0
-  $('paper').hidden = false
+  cover('paper')
   mark(name)
 }
 function shut() {
-  $('paper').hidden = true
+  cover()
   mark()
 }
+
+// ---- 왼쪽의 탭
+
+const tabs = [...$('tabs').children]
+function tab(to) {
+  for (const t of tabs) {
+    t.setAttribute('aria-selected', t === to)
+    t.tabIndex = t === to ? 0 : -1
+    $(t.getAttribute('aria-controls')).hidden = t !== to
+  }
+}
+tabs.forEach((t, i) => {
+  t.onclick = () => tab(t)
+  t.onkeydown = e => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+    if (!by) return
+    const to = tabs[(i + by + tabs.length) % tabs.length]
+    tab(to)
+    to.focus()
+  }
+})
+tab(tabs[0])
 
 // ---- 미리보기: 화면 갱신마다 가장 새 장을 하나 받아 그린다 (docs/STUDIO_ARCHITECTURE.md)
 
@@ -188,7 +213,8 @@ canvas.addEventListener('blur', () => {
   hint()
 })
 canvas.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return
+  // 멈추고 살펴볼 때의 끌기는 상자를 치는 것이다 (still.js)
+  if (e.button !== 0 || state.run?.is !== 'on') return
   canvas.setPointerCapture(e.pointerId)
   hold('mouse', true)
 })
@@ -218,7 +244,7 @@ $('choose').onclick = () => invoke('choose')
 $('play').onclick = $('again').onclick = start
 $('stop').onclick = () => invoke('stop')
 $('close').onclick = shut
-addEventListener('contextmenu', e => { if (!e.target.closest('textarea, pre, #said, #notes, #dir')) e.preventDefault() })
+addEventListener('contextmenu', e => { if (!e.target.closest('textarea, input, pre, .read, #said, #notes, #dir, #words')) e.preventDefault() })
 
 // ---- 대화: 아직 AI 가 없으므로 적은 말을 그대로 보여 주기만 한다
 

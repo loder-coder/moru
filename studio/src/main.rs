@@ -63,6 +63,8 @@ const BROWSER: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProte
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(studio::answers::approval())
+        .plugin(studio::answers::review())
         .invoke_handler(tauri::generate_handler![state, choose, run, stop, text, press, frame])
         .setup(|app| {
             let to = app.handle().clone();

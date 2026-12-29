@@ -389,6 +389,7 @@ dependencies = [
 name = "moru"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "minifb",
  "png",
  "serde",

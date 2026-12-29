@@ -12,7 +12,7 @@
 | 6 AI 플레이 | 막히는 곳, 어려움, 이상한 곳 | `ran` + `seen` + `judged` | 된다: 켜 둔 게임을 보면서 조작. [관찰 도구](AI_QA_OBSERVABILITY.md)가 까닭과 지표를 사실로 준다 |
 | 7 화면 | 겹침, 잘림, 안 보임, 스타일 | `seen` + `judged` | 화면과 연속 장면. 안 보임, 가려짐, 화면이 그대로임은 엔진이 센다. 장르 시험은 점 단위로 비교 |
 | 8 소리 | 나야 할 때 나는가, 깨지지 않는가 | `ran` | 음악이 나오는지는 시나리오로 |
-| 9 사람 | 재미, 아름다움, 이것이 원한 게임인가 | `approved` | 규칙만 (`moru accept`) |
+| 9 사람 | 재미, 아름다움, 이것이 원한 게임인가 | `approved` | 된다: 규칙과 [결과물 하나하나](ARTIFACT_REGISTRY.md) (`moru accept`, Studio) |
 
 6~8층의 `judged`는 위로 올라가지 못한다. "AI가 보기에 재미있다"는 승인도 증명도 아니다.
 
@@ -30,9 +30,11 @@
 | `game_events` `game_metrics` `game_inspect` `game_compare` | 왜, 얼마나, 어디서, 무엇이 달라졌나 ([관찰](AI_QA_OBSERVABILITY.md)) |
 | `game_save_trace` | 여기까지의 입력을 기록(`moru run --replay play/이름`)과 시나리오 문장으로. `note`는 AI의 판단으로 따로. 남기지 않은 플레이는 `proof/play/auto/`에 저절로 남는다 |
 | `check` `explain` `guide` | 검수, 오류의 뜻, 언어와 작업 순서 |
-| `art_check` `art_import` | 그림 검사와 정리 |
+| `art_check` `art_import` | 그림 검사와 정리. `candidate`를 주면 `art/`가 아니라 후보로 둔다 |
+| `notes` `note_answer` | 사람이 남긴 거절, 수정 요청, 주석을 읽고 고친 뒤 답한다. 닫는 것은 사람이다 ([보고 승인하기](VISUAL_APPROVAL.md)) |
+| `candidate_add` | 규칙, 맵, 소리를 다르게 한 소스를 후보로 둔다 |
 
-승인(`accept`)과 배포판 만들기(`build`)는 없다. 도구 목록에 생기면 시험이 실패한다.
+승인(`accept`), 후보 고르기, 주석 닫기, 배포판 만들기(`build`)는 없다. 도구 목록에 생기면 시험이 실패한다.
 
 - 게임이 완전히 결정적이므로 **되감기는 다시 돌리기**다. 진실은 시작 조건과 입력뿐이다. 가까운 [디딤돌](SESSION_PERFORMANCE.md)부터 돌려 빠르게 할 뿐이고, 디딤돌이 망가져도 답은 같다.
 - 관찰은 검수와 이어지지 않는다. 지표가 이상해도 검수는 통과하고, AI가 `note`에 무엇을 적어도 검수 결과가 같다. 지켜야 하는 것은 `spec/`에 쓴다.

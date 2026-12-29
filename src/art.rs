@@ -49,23 +49,8 @@ pub fn list(f: &Fence) -> Result<Map<String, Value>, String> {
     serde_json::from_str(&s).map_err(|e| format!("art/{LIST} 를 읽을 수 없음: {e}"))
 }
 
-/// 그림을 고쳐 넣는다. 이미 있는 이름이면 replace 일 때만 바꾸고 version 을 올린다.
-pub fn import(f: &Fence, bytes: &[u8], o: &Options, i: &Import) -> Result<(Img, Snapped), String> {
-    let stem = fence::name(i.name.strip_suffix(".png").unwrap_or(i.name))?;
-    if stem.starts_with('.') {
-        return Err(format!("`{stem}`: 점으로 시작하지 않는 이름을 쓴다"));
-    }
-    let file = format!("{stem}.png");
-    let mut all = list(f)?;
-    let old = all.get(&file).and_then(|v| v["version"].as_u64()).unwrap_or(0);
-    // Windows 는 대소문자가 달라도 같은 파일로 본다
-    let same = f.list("art", ".png")?.into_iter().find(|n| n.to_lowercase() == file.to_lowercase());
-    if let Some(n) = same.as_ref().filter(|n| **n != file) {
-        return Err(format!("art/{n} 와(과) 대소문자만 다른 이름"));
-    }
-    if same.is_some() && !i.replace {
-        return Err(format!("art/{file} 이(가) 이미 있음. 바꾸려면 --replace"));
-    }
+/// 고친 그림과 그 출처 기록. 아직 어디에도 적지 않는다
+pub fn clean(bytes: &[u8], o: &Options, i: &Import) -> Result<(Img, Snapped, Value), String> {
     let r = snap::snap(&picture::read(bytes, 4096)?, o)?;
     let img = match i.size {
         Some((w, h)) => snap::place(&r.img, w, h)?,
@@ -75,20 +60,47 @@ pub fn import(f: &Fence, bytes: &[u8], o: &Options, i: &Import) -> Result<(Img, 
         return Err(format!("결과가 {}x{} 로 너무 큼 (1024 이하). 도트 그림이 아니면 --cell 로 칸 크기를 정한다", img.w, img.h));
     }
     let hex = |c: &[u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-    all.insert(
-        file.clone(),
-        json!({
-            "version": old + 1,
-            "size": [img.w, img.h],
-            "palette": r.palette.iter().map(hex).collect::<Vec<_>>(),
-            "from": i.from,
-            "source": i.source,
-            "license": i.license,
-            "import": { "cell": (r.cell * 100.0).round() / 100.0, "fit": (r.fit * 1000.0).round() / 1000.0, "background": r.key.as_ref().map(hex) },
-        }),
-    );
+    let said = json!({
+        "size": [img.w, img.h],
+        "palette": r.palette.iter().map(hex).collect::<Vec<_>>(),
+        "from": i.from,
+        "source": i.source,
+        "license": i.license,
+        "import": { "cell": (r.cell * 100.0).round() / 100.0, "fit": (r.fit * 1000.0).round() / 1000.0, "background": r.key.as_ref().map(hex) },
+    });
+    Ok((img, r, said))
+}
+
+/// 출처를 적는다. 있던 그림이면 version 을 올린다
+pub fn note(f: &Fence, file: &str, said: &Value) -> Result<(), String> {
+    let mut all = list(f)?;
+    let old = all.get(file).and_then(|v| v["version"].as_u64()).unwrap_or(0);
+    let mut new = Map::from_iter([("version".to_string(), Value::from(old + 1))]);
+    new.extend(said.as_object().cloned().unwrap_or_default());
+    all.insert(file.into(), new.into());
+    f.write(&format!("art/{LIST}"), (serde_json::to_string_pretty(&all).unwrap() + "\n").as_bytes())
+}
+
+/// 그림을 고쳐 넣는다. 이미 있는 이름이면 replace 일 때만 바꾸고 version 을 올린다.
+pub fn import(f: &Fence, bytes: &[u8], o: &Options, i: &Import) -> Result<(Img, Snapped), String> {
+    let stem = fence::name(i.name.strip_suffix(".png").unwrap_or(i.name))?;
+    if stem.starts_with('.') {
+        return Err(format!("`{stem}`: 점으로 시작하지 않는 이름을 쓴다"));
+    }
+    let file = format!("{stem}.png");
+    // 출처 기록을 읽을 수 없으면 그림도 넣지 않는다
+    list(f)?;
+    // Windows 는 대소문자가 달라도 같은 파일로 본다
+    let same = f.list("art", ".png")?.into_iter().find(|n| n.to_lowercase() == file.to_lowercase());
+    if let Some(n) = same.as_ref().filter(|n| **n != file) {
+        return Err(format!("art/{n} 와(과) 대소문자만 다른 이름"));
+    }
+    if same.is_some() && !i.replace {
+        return Err(format!("art/{file} 이(가) 이미 있음. 바꾸려면 --replace"));
+    }
+    let (img, r, said) = clean(bytes, o, i)?;
     f.write(&format!("art/{file}"), &picture::write(&img))?;
-    f.write(&format!("art/{LIST}"), (serde_json::to_string_pretty(&all).unwrap() + "\n").as_bytes())?;
+    note(f, &file, &said)?;
     Ok((img, r))
 }
 

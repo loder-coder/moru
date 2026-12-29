@@ -5,13 +5,14 @@
 //   node tests/window.mjs <실행 파일> <그림을 남길 폴더>
 //
 // 한글은 브라우저의 조합 이벤트까지만 본다(Input.imeSetComposition). 진짜 Windows 입력기는 사람이 쳐 봐야 한다.
-// 폴더를 고르는 창은 Windows 의 것이라 여기서 누르지 않는다.
+// 폴더를 고르는 창은 Windows 의 것이라 여기서 누르지 않는다. 승인을 묻는 창은 dialog.ps1 이 사람 대신 누른다.
 //
 // 관리자로 돌리면 WebView2 가 아래의 환경 변수를 무시한다. 그때는 PORT 를 HKLM 의 정책으로 준다 (.github/workflows/ci.yml 의 studio)
 
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { deflateSync, crc32 } from 'node:zlib'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -37,6 +38,19 @@ draw { background(if held(Key.A) then #white else #black) rect(60, 30, 40, 30, i
 `
 write('src/game.moru', GAME)
 write('spec/spec.moru', 'intent BEST "기록은 줄지 않는다"\nrule grows for BEST: step best >= old(best)\n')
+
+/** 한 가지 색의 8x8 PNG */
+function png([r, g, b]) {
+  const part = (kind, body) => {
+    const data = Buffer.concat([Buffer.from(kind, 'latin1'), body]), out = Buffer.alloc(body.length + 12)
+    out.writeUInt32BE(body.length)
+    data.copy(out, 4)
+    out.writeUInt32BE(crc32(data), body.length + 8)
+    return out
+  }
+  const row = Buffer.from([0, ...Array(8).fill([r, g, b, 255]).flat()])
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', Buffer.from([0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0])), part('IDAT', deflateSync(Buffer.concat(Array(8).fill(row)))), part('IEND', Buffer.alloc(0))])
+}
 
 /** 띄운 Studio 하나와 이야기하는 길 */
 async function studio(...args) {
@@ -100,6 +114,13 @@ async function studio(...args) {
   return { app, gone, call, js, until, said, press, key, dot, lit, shot, wrong }
 }
 
+/** 승인을 묻는 Windows 의 창을 사람 대신 본다: see 는 읽기만, no 는 그만두기, yes 는 표시하고 승인, enter 는 Enter 만 누르기 */
+const dialog = (what, name = '4-확인-창') => {
+  const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'dialog.ps1'), String(s.app.pid), what, pictures ?? '', name], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  return JSON.parse(r.stdout)
+}
+
 const ran = []
 const step = async (name, f) => {
   await f()
@@ -119,10 +140,11 @@ try {
 
   await step('화면은 허락한 것만 할 수 있다', async () => {
     const ask = (name, args = {}) => s.js(`window.__TAURI__.core.invoke(${JSON.stringify(name)}, ${JSON.stringify(args)}).then(() => '됨', e => '막힘: ' + e)`)
-    for (const name of ['accept', 'open', 'plugin:fs|read_text_file', 'plugin:shell|open', 'plugin:window|close', 'plugin:webview|create_webview_window', 'plugin:event|emit']) {
+    for (const name of ['accept', 'approve', 'plugin:approval|accept', 'plugin:approval|approve', 'plugin:approval|refuse', 'plugin:review|ask', 'plugin:review|accept', 'plugin:review|approve', 'plugin:review|pick', 'plugin:review|close', 'plugin:approval|begin', 'open', 'plugin:fs|read_text_file', 'plugin:shell|open', 'plugin:window|close', 'plugin:webview|create_webview_window', 'plugin:event|emit']) {
       assert.match(await ask(name), /^막힘/, name)
     }
     assert.match(await ask('text', { file: '../../secret.txt' }), /^막힘/)
+    for (const id of ['', 'sha256:0', '../../spec']) assert.match(await ask('plugin:approval|ask', { id }), /^막힘/, '연 것이 없는데 승인을 물음')
     // 바깥으로 나가거나, 바깥의 것을 부르거나, 글을 코드로 돌릴 수 없다. 바깥은 이 시험이 띄운 서버이고, 닿은 것을 거기서 센다
     const hits = []
     const outside = createServer((q, a) => { hits.push(q.url); a.end('window.hacked = 1') })
@@ -218,6 +240,63 @@ try {
     await s.shot('3-소스')
   })
 
+  await step('승인은 화면이 아니라 Windows 의 창에서 한다', async () => {
+    const lock = join(project, 'spec.lock')
+    const closed = () => s.until('창이 닫히기', `!document.getElementById('ask-yes').disabled || document.getElementById('verdict').textContent === '승인됨'`)
+    assert.equal(await s.said('verdict'), '승인 필요')
+    await s.press('look')
+    await s.until('승인 화면', `!document.getElementById('ask').hidden`)
+    assert.match(await s.said('ask-body'), /처음 하는 승인.*grows.*step best >= old\(best\).*기계가 검수하지 않은 것.*승인하면/s)
+    await s.shot('4-승인-화면')
+    // 까닭이 없으면 거절도 수정 요청도 되지 않는다
+    assert.equal(await s.js(`document.getElementById('ask-no').disabled && document.getElementById('ask-change').disabled`), true)
+
+    // 화면의 단추는 창을 띄울 뿐이다
+    await s.press('ask-yes')
+    const seen = dialog('see')
+    assert.match(seen.head, /한글 폴더.*승인할까요/)
+    assert.ok(seen.body.includes(project) && seen.body.includes('step best >= old(best)') && seen.body.includes('기계가 검수하지 않은 것'), seen.body)
+    assert.deepEqual([seen.yes, seen.agreed, seen.over], [false, false, true], '표시하기 전에 승인이 눌리거나, 뒤의 창이 눌림')
+    assert.ok(!existsSync(lock))
+    // 창이 떠 있는 동안 화면이 무엇을 해도 승인되지 않는다. 창도 하나뿐이다
+    assert.match(await s.js(`window.__TAURI__.core.invoke('plugin:approval|ask', { id: 'sha256:0' }).then(() => '됨', e => '막힘: ' + e)`), /이미 열려/)
+    dialog('no')
+    await closed()
+    assert.deepEqual([await s.said('ask-answer'), existsSync(lock)], ['승인하지 않았습니다', false])
+    // Enter 만 누르면 그만두는 것이다
+    await s.press('ask-yes')
+    dialog('enter')
+    await closed()
+    assert.ok(!existsSync(lock), 'Enter 로 승인됨')
+    // 묻는 동안 명세가 바뀌면 승인을 눌러도 없던 일이다
+    const spec = readFileSync(join(project, 'spec/spec.moru'), 'utf8')
+    await s.press('ask-yes')
+    dialog('see')
+    write('spec/spec.moru', spec + 'rule more for BEST: always best >= 0\n')
+    dialog('yes')
+    await s.until('버린 까닭', `document.getElementById('ask-answer').textContent.includes('확인하는 동안 파일이 바뀜')`)
+    assert.ok(!existsSync(lock))
+    write('spec/spec.moru', spec)
+    await s.until('다시 검수', `document.getElementById('verdict').textContent === '승인 필요' && !document.getElementById('ask-body').textContent.includes('more')`)
+
+    // 수정 요청은 창 없이 적힌다
+    await s.js(`{ const e = document.getElementById('ask-say'); e.value = '기록은 100까지만'; e.dispatchEvent(new Event('input')) }`)
+    await s.press('ask-change')
+    await s.until('적힌 것', `document.getElementById('ask-answer').textContent.includes('reviews/1.json')`)
+    assert.equal(JSON.parse(readFileSync(join(project, '.moru/reviews/1.json'), 'utf8')).notes[0].say, '기록은 100까지만')
+
+    // 읽고, 표시하고, 승인한다
+    await s.press('ask-yes')
+    dialog('yes')
+    await s.until('승인된 것', `document.getElementById('verdict').textContent === '승인됨'`)
+    assert.equal(await s.said('approval'), '명세를 승인함')
+    assert.match(await s.said('lately'), /마지막 승인.*Studio/)
+    assert.equal(await s.js(`document.getElementById('ask-yes').disabled`), true)
+    assert.equal(JSON.parse(readFileSync(lock, 'utf8'))['rule grows'], 'rule grows for BEST: step best >= old(best)')
+    await s.shot('5-승인됨')
+    await s.press('ask-close')
+  })
+
   await step('돌리고, 키보드와 마우스로 조종한다', async () => {
     await s.press('play')
     await s.until('실행', `document.getElementById('run').textContent === '실행 중 · 0:01'`)
@@ -243,7 +322,7 @@ try {
     await nap(150)
     assert.notEqual(await s.dot(80, 45), blue)
     assert.notEqual(await s.dot(80, 87), await s.dot(20, 87), '마우스의 자리가 게임에 닿지 않음')
-    await s.shot('4-실행')
+    await s.shot('6-실행')
     await s.call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...at })
     await nap(150)
     assert.equal(await s.dot(80, 45), blue)
@@ -269,7 +348,7 @@ try {
     assert.match(await s.said('problems'), /src\/game\.moru:4:/)
     await s.press('again')
     await s.until('돌리지 못함', `document.getElementById('run').textContent.startsWith('돌리지 못함')`)
-    await s.shot('5-오류')
+    await s.shot('7-오류')
     write('src/game.moru', GAME)
     await s.until('고친 것', `document.getElementById('check').textContent.startsWith('증명') && document.getElementById('notes').hidden`)
     await s.press('play')
@@ -312,10 +391,202 @@ try {
     assert.equal(best(), before + 1)
   })
 
+  // ---- 결과물 대장, 애니메이션, 후보, 화면의 주석
+
+  const art = join(top, '결과물')
+  const put = (path, text) => { mkdirSync(dirname(join(art, path)), { recursive: true }); writeFileSync(join(art, path), text) }
+  const book = () => JSON.parse(readFileSync(join(art, '.moru/artifacts.json'), 'utf8'))
+  const ART = `game "그림 시험" { screen 160 90 }
+sprite hero = "hero.png"
+palette { k: #101010 b: #3060f0 }
+sprite step1 { "k......." ".b......" "..b....." "...b...." "....b..." ".....b.." "......b." ".......k" }
+state { t: int[0 to 100000] = 0  look: slime = slime.walk }
+anim slime { walk = [hero, step1] every 6  back = flip walk }
+map cave { "##..##" "......" "######" }
+sound pick { preset: Pickup }
+system go writes t { t = min(t + 1, 100000) }
+tick { go }
+draw {
+  background(#20242c)
+  image(hero, 40, 30)
+  blend Alpha 50 { rect(40, 30, 8, 4, #00ff00) }
+  rect(100, 60, 20, 10, #3060f0)
+}
+`
+  put('src/game.moru', ART)
+  put('spec/spec.moru', '')
+  put('art/hero.png', png([200, 40, 40]))
+  const tab = name => s.press(`tab-${name}`)
+  const open = name => s.js(`document.querySelector('#rows [data-name="${name}"]').click()`)
+  const small = name => s.js(`document.querySelector('#rows [data-name="${name}"] small').textContent`)
+  const type = (i, text) => s.js(`{ const e = document.getElementById(${JSON.stringify(i)}); e.value = ${JSON.stringify(text)}; e.dispatchEvent(new Event('input')) }`)
+  /** 그림의 도트 자리로 끈다 */
+  const drag = async (canvas, [x0, y0], [x1, y1]) => {
+    const r = await s.js(`(c => { c.scrollIntoView({ block: 'nearest' }); const b = c.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width / c.width, h: b.height / c.height } })(document.querySelector(${JSON.stringify(canvas)}))`)
+    const at = (x, y) => ({ x: r.x + (x + .5) * r.w, y: r.y + (y + .5) * r.h, button: 'left', clickCount: 1 })
+    await s.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...at(x0, y0), buttons: 1 })
+    await s.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at((x0 + x1) / 2, (y0 + y1) / 2), buttons: 1 })
+    await s.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(x1, y1), buttons: 1 })
+    await s.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at(x1, y1) })
+  }
+
+  await step('결과물의 목록에서 기계의 검수와 사람의 승인을 따로 말한다', async () => {
+    s = await studio(art)
+    await tab('things')
+    await s.until('대장이 없음', `!document.getElementById('begin').hidden && document.querySelectorAll('#rows button').length > 5`)
+    assert.ok(!existsSync(join(art, '.moru')))
+    await s.press('begin')
+    await s.until('시작한 대장', `document.getElementById('begin').hidden`)
+    assert.match(await small('map cave'), /확인 전 · 승인 필요 · 1판/)
+    await s.press('inspect')
+    await s.until('검수', `document.querySelector('#rows [data-name="map cave"] small').textContent.startsWith('검수 통과')`)
+    assert.match(await small('map cave'), /검수 통과 · 승인 필요/)
+    assert.match(await small('system go'), /검수 통과 · 승인 필요 없음/)
+    assert.match(await s.said('book'), /승인 필요 \d+.*배포를 막는 것 \d+개/)
+    // 찾기와 거르기
+    const rows = () => s.js(`[...document.querySelectorAll('#rows button')].map(b => b.dataset.name).join()`)
+    await type('find', 'CAVE')
+    assert.equal(await rows(), 'map cave')
+    await type('find', '')
+    await s.js(`{ const e = document.getElementById('kind'); e.value = 'sound'; e.dispatchEvent(new Event('change')) }`)
+    assert.equal(await rows(), 'sound pick')
+    await s.js(`{ const e = document.getElementById('kind'); e.value = ''; e.dispatchEvent(new Event('change')) }`)
+  })
+
+  await step('결과물 하나를 보고, 진짜 그림이 걸린 창에서 승인한다', async () => {
+    await open('art/hero.png')
+    await s.until('상세', `document.querySelector('#item-pictures canvas')?.width === 8 && !document.getElementById('item-yes').disabled`)
+    assert.match(await s.said('item-facts'), /기계의 검수검수 통과사람의 승인승인 필요/)
+    await s.shot('9-결과물')
+    await s.press('item-yes')
+    const seen = dialog('see', '10-그림-확인-창')
+    assert.match(seen.head, /art\/hero\.png/)
+    assert.deepEqual([seen.names, seen.yes, seen.agreed], ['지금 것 8x8', false, false])
+    assert.ok(seen.colors.split(',').includes('c82828'), `창에 진짜 그림이 없음: ${seen.colors}`)
+    dialog('yes')
+    await s.until('승인', `document.getElementById('item-facts').textContent.includes('사람의 승인승인됨')`)
+    assert.equal(book()['art/hero.png'].approved[0].via, 'studio')
+    assert.deepEqual(Object.values(book()).filter(e => e.approved?.length).length, 1, '다른 것까지 승인됨')
+    // 소리: 듣지 않았으면 창이 그렇다고 말한다
+    await open('sound pick')
+    await s.until('소리', `!document.getElementById('hear').hidden && !document.getElementById('item-yes').disabled`)
+    await s.press('item-yes')
+    assert.match(dialog('see', '11-소리-확인-창').body, /아직 들려주지 않았습니다/)
+    dialog('no')
+    await s.until('그만둠', `document.getElementById('item-answer').textContent === '승인하지 않았습니다'`)
+    // 거절
+    await type('item-say', '너무 날카롭다')
+    await s.press('item-no')
+    await s.until('거절', `document.getElementById('item-facts').textContent.includes('사람의 승인거절함')`)
+  })
+
+  await step('애니메이션을 한 장씩 보고 그 장에 주석을 단다', async () => {
+    const frame = () => s.said('film-said')
+    await open('anim slime')
+    await s.until('클립', `document.getElementById('clip').options.length === 2 && document.getElementById('film-said').textContent.includes('/ 2장')`)
+    const first = await frame()
+    await s.until('돌아감', `document.getElementById('film-said').textContent !== ${JSON.stringify(first)}`)
+    await s.press('film-play')
+    const stopped = await frame()
+    await nap(400)
+    assert.equal(await frame(), stopped, '멈추지 않음')
+    await s.press('film-on')
+    assert.notEqual(await frame(), stopped)
+    while (!(await frame()).startsWith('2')) await s.press('film-on')
+    const alpha = () => s.js(`document.querySelector('#item-pictures canvas').getContext('2d').getImageData(3, 0, 1, 1).data[3]`)
+    assert.equal(await alpha(), 0)
+    await s.press('onion')
+    assert.ok(await alpha() > 20, '앞뒤 장이 겹쳐 보이지 않음')
+    await drag('#item-pictures canvas', [1, 1], [4, 3])
+    await s.until('주석', `document.querySelectorAll('#item-marks > li').length === 1`)
+    assert.match(await s.said('item-marks'), /상자 1, 1 · 4x3 · walk 2번째 장/)
+    await s.js(`{ const e = document.querySelector('#item-marks input[type=text]'); e.value = '발이 떠 있다'; e.dispatchEvent(new Event('input')) }`)
+    await s.shot('12-애니메이션')
+    await s.press('item-change')
+    await s.until('적힘', `document.getElementById('item-answer').textContent.includes('reviews/2.json')`)
+    const note = JSON.parse(readFileSync(join(art, '.moru/reviews/2.json'), 'utf8')).notes[0]
+    assert.deepEqual([note.clip, note.frame, note.box, note.say], ['walk', [1], [1, 1, 4, 3], '발이 떠 있다'])
+    await s.press('item-close')
+  })
+
+  await step('게임을 멈춘 화면에 상자를 치면 소스의 줄이 나온다', async () => {
+    await s.press('play')
+    await s.until('실행', `document.getElementById('run').textContent === '실행 중 · 0:01'`)
+    await s.press('pause')
+    await s.until('멈춤', `!document.getElementById('still').hidden`)
+    await s.press('tick-back')
+    await drag('#screen', [41, 31], [44, 32])
+    await s.until('출처', `document.querySelectorAll('#still-marks > li').length === 1`)
+    const found = await s.said('still-marks')
+    assert.match(found, /상자 41, 31 · 4x2/)
+    assert.match(found, /rect src\/game\.moru:14 · 8점 · 비침 50%.*#00ff00.*image hero src\/game\.moru:13 · 8점.*background src\/game\.moru:12 · 8점 \(가려짐\)/s)
+    await drag('#screen', [105, 62], [110, 65])
+    await s.until('둘째 상자', `document.querySelectorAll('#still-marks > li').length === 2`)
+    await s.js(`{ const [a, b] = document.querySelectorAll('#still-marks > li'); const t = a.querySelector('input[type=text]'); t.value = '더 밝게'; t.dispatchEvent(new Event('input')); b.querySelector('input[type=checkbox]').click() }`)
+    await s.until('보낼 수 있음', `!document.getElementById('still-change').disabled`)
+    await s.shot('13-화면-주석')
+    await s.press('still-change')
+    await s.until('적힘', `document.getElementById('still-said').textContent.startsWith('적었습니다')`)
+    const v = JSON.parse(readFileSync(join(art, '.moru/reviews/3.json'), 'utf8'))
+    assert.deepEqual([v.notes[0].box, v.notes[1].keep, v.notes[0].drawn_by.length], [[41, 31, 4, 2], true, 3])
+    // 새 코드로 같은 순간: 옛 상자가 같은 자리에 겹치고, 지킬 곳이 달라진 것이 보인다
+    put('src/game.moru', ART.replace('10, #3060f0)', '10, #f0a030)'))
+    await s.until('낡음', `!document.getElementById('anew').hidden`)
+    await s.press('anew')
+    await s.until('다시 봄', `document.getElementById('anew').hidden && document.querySelectorAll('#glass .box.old').length === 2`)
+    await tab('words')
+    await s.until('지킬 곳', `document.getElementById('words').textContent.includes('지킬 곳이 달라짐')`)
+    await s.shot('14-다시-본-순간')
+    // 닫는 것은 창에서만
+    await s.js(`[...document.querySelectorAll('#words button')].find(b => b.textContent.startsWith('확인하고 닫기')).click()`)
+    assert.match(dialog('see', '15-주석-확인-창').head, /닫을까요/)
+    dialog('yes')
+    await s.until('닫힘', `document.querySelector('#words .note').textContent.includes('닫음')`)
+    await s.press('stop')
+  })
+
+  await step('후보를 같은 순간의 게임에서 견주고 하나를 고른다', async () => {
+    const set = { of: 'art/hero.png', at: '2026-12-30T00:00:00Z', choices: {} }
+    for (const [letter, color, say] of [['A', [40, 200, 60], '초록'], ['B', [240, 200, 60], '노랑']]) {
+      put(`.moru/candidates/hero/${letter}.png`, png(color))
+      const { createHash } = await import('node:crypto')
+      set.choices[letter] = { file: `${letter}.png`, hash: `sha256:${createHash('sha256').update(png(color)).digest('hex')}`, say }
+    }
+    put('.moru/candidates/hero/set.json', JSON.stringify(set))
+    await tab('sets')
+    await s.until('후보', `document.querySelector('#sets button')?.textContent.includes('art/hero.png')`)
+    await s.js(`document.querySelector('#sets button').click()`)
+    await s.until('견주기', `document.querySelectorAll('#pair-body section').length === 3`)
+    const dots = await s.js(`[...document.querySelectorAll('#pair-body section')].map(x => [...x.querySelectorAll('canvas')].map(c => [c.width, [...c.getContext('2d').getImageData(...(c.width === 160 ? [44, 36, 1, 1] : [4, 6, 1, 1])).data.slice(0, 3)].join()].join(':')).join(' '))`)
+    assert.deepEqual(dots, ['8:200,40,40 160:200,40,40', '8:40,200,60 160:40,200,60', '8:240,200,60 160:240,200,60'])
+    const sizes = await s.js(`new Set([...document.querySelectorAll('#pair-body canvas')].map(c => c.width + ' ' + c.style.width)).size`)
+    assert.equal(sizes, 2, '배율이 서로 다름')
+    await s.shot('16-후보')
+    // 섞어 달라고 하기
+    await s.js(`document.querySelector('#pair-body input[value=A]').click()`)
+    await type('pair-say', 'A의 머리에 B의 색을 적용')
+    await s.press('pair-change')
+    await s.until('적힘', `document.getElementById('pair-answer').textContent.includes('reviews/4.json')`)
+    assert.equal(JSON.parse(readFileSync(join(art, '.moru/reviews/4.json'), 'utf8')).candidate, 'hero/A')
+    // 고르기
+    await s.js(`[...document.querySelectorAll('#pair-body button')].find(b => b.textContent.startsWith('B 고르기')).click()`)
+    const seen = dialog('see', '17-후보-확인-창')
+    assert.match(seen.names, /지금 것 8x8 .* 후보 B 8x8/)
+    assert.ok(['c82828', 'f0c83c'].every(c => seen.colors.split(',').includes(c)), seen.colors)
+    assert.deepEqual(readFileSync(join(art, 'art/hero.png')), png([200, 40, 40]))
+    dialog('yes')
+    await s.until('고름', `document.getElementById('sets').textContent.includes('B 을(를) 고름')`)
+    assert.deepEqual(readFileSync(join(art, 'art/hero.png')), png([240, 200, 60]))
+    assert.ok(existsSync(join(art, '.moru/candidates/hero/A.png')) && existsSync(join(art, '.moru/candidates/hero/was-1.png')))
+    assert.deepEqual(s.wrong, [])
+    s.app.kill()
+    await s.gone
+  })
+
   await step('없는 폴더는 까닭을 말한다', async () => {
     s = await studio(join(top, '없는 폴더'))
     await s.until('까닭', `document.getElementById('trouble').textContent.includes('없는 폴더')`)
-    await s.shot('6-없는-폴더')
+    await s.shot('18-없는-폴더')
     assert.deepEqual(s.wrong, [])
   })
   console.log(`${ran.length}가지 통과`)

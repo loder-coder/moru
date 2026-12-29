@@ -3,6 +3,9 @@
 //! 임시 폴더에 `project` 와 `outside` 를 나란히 두고, Studio 가 프로젝트 밖은 건드리지 않고
 //! 안에서도 저장 파일 말고는 아무것도 쓰지 않는지 본다. 소리는 내지 않는다.
 
+use moru::approval::Proposal;
+use moru::project;
+use moru::review::Answer;
 use moru::session::{Session, Setup};
 use moru::vm::Input;
 use serde_json::{json, Value};
@@ -13,6 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use studio::consent::Letter;
 use studio::desk::Desk;
 use studio::preview::HEAD;
 
@@ -360,8 +364,9 @@ fn only_the_save_file_is_written() {
     let before = all(&p.top);
     let d = p.opened();
     d.run();
-    let ([n, ..], _) = frame(&d, 0).unwrap();
+    // 누른 다음의 장을 기다린다. 먼저 세어 두면 컴퓨터가 바쁠 때 누르기도 전에 그만큼 지나 있을 수 있다
     d.press(1, A, (0, 0));
+    let ([n, ..], _) = frame(&d, 0).unwrap();
     frame(&d, n + 2).unwrap();
     d.stop();
     let saved = p.at("proof/play.save.json");
@@ -453,9 +458,9 @@ fn a_linked_save_file_is_refused() {
     assert_eq!(fs::read_to_string(&secret).unwrap(), "{ \"best\": 5 }");
 }
 
-/// 승인은 사람이 밖에서 한다. Studio 는 그 결과를 보여 줄 뿐이다
+/// 터미널에서 한 승인이 보이고, Studio 안에서 승인에 이르는 길은 확인 창을 지나는 하나뿐이다 (docs/ADR/0032)
 #[test]
-fn approval_is_shown_but_cannot_be_given_here() {
+fn approval_is_shown_and_only_the_native_window_can_give_it() {
     let p = Place::new();
     let d = p.opened();
     assert_eq!(d.state()["check"]["spec"]["state"], "미승인");
@@ -466,14 +471,32 @@ fn approval_is_shown_but_cannot_be_given_here() {
     let s = until(&d, "바뀐 명세를 알아보기", |s| s["check"]["spec"]["state"] == "승인 뒤 바뀜");
     assert_eq!(s["check"]["spec"]["changes"].as_array().unwrap().len(), 1);
 
-    // 화면이 부를 수 있는 것은 이것이 전부다. 더하려면 이 시험을 고치며 다시 생각한다
-    let may: Value = serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
-    assert_eq!(may["permissions"], json!(["core:event:allow-listen", "allow-state", "allow-choose", "allow-run", "allow-stop", "allow-text", "allow-press", "allow-frame"]));
-    assert_eq!(fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap().count(), 1);
+    // 화면이 부를 수 있는 것은 이것이 전부다. 더하려면 이 시험과 docs/SECURITY_MODEL.md 의 표를 고치며 다시 생각한다
+    let may = |f: &str| serde_json::from_str::<Value>(&fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities").join(f)).unwrap()).unwrap()["permissions"].clone();
+    assert_eq!(may("main.json"), json!(["core:event:allow-listen", "allow-state", "allow-choose", "allow-run", "allow-stop", "allow-text", "allow-press", "allow-frame"]));
+    assert_eq!(may("approval.json"), json!(["approval:allow-ask"]));
+    // 보고, 듣고, 견주고, 검수하고, 거절하고, 주석을 다는 것. 이 명령들이 아무것도 승인하지 못한다는 것은 tests/artifacts.rs 가 돌려 본다
+    let review = ["refuse", "begin", "inspect", "artifact", "before", "picture", "compare", "hear", "hush", "still", "goto", "visit", "point", "note"];
+    assert_eq!(may("review.json"), json!(review.map(|c| format!("review:allow-{c}"))));
+    assert_eq!(fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap().count(), 3);
+    // 승인을 적는 곳은 하나이고, 묻는 것이 언제나 그보다 먼저다. 진짜 창에 잇는 곳도 하나다
+    let (mut writes, mut asks) = (vec![], vec![]);
     for file in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
-        let text = fs::read_to_string(file.unwrap().path()).unwrap();
-        assert!(!text.contains(".accept(") && !text.contains("Command::new"), "Studio 안에 승인하거나 다른 프로그램을 켜는 길이 있음");
+        let file = file.unwrap();
+        let text = fs::read_to_string(file.path()).unwrap();
+        assert!(!text.contains("Command::new"), "Studio 안에 다른 프로그램을 켜는 길이 있음");
+        let name = file.file_name().into_string().unwrap();
+        // consent.rs 의 것은 승인할 것마다 엔진의 어느 함수인지 고르는 Subject::accept 안에만 있고, 그것을 부르는 곳이 desk.rs 다
+        let inside = |at: usize| match name.as_str() {
+            "consent.rs" => text[text[..at].rfind("    pub fn ").unwrap()..].starts_with("    pub fn accept(&self, via: &str)"),
+            _ => text[..at].rfind("confirm(&subject.letter(").is_some_and(|c| c > text[..at].rfind("pub fn ").unwrap()),
+        };
+        writes.extend(text.match_indices(".accept(").map(|m| (name.clone(), inside(m.0))));
+        asks.extend(text.match_indices(".approve(").map(|m| (name.clone(), text[m.0..].starts_with(".approve(&id, |letter| confirm::ask(over, letter))"))));
     }
+    assert!(writes.iter().all(|w| w.1), "{writes:?}");
+    writes.retain(|w| w.0 != "consent.rs");
+    assert_eq!((writes, asks), (vec![("desk.rs".to_string(), true)], vec![("answers.rs".to_string(), true)]));
 }
 
 #[test]
@@ -486,4 +509,196 @@ fn inputs_are_plain_ticks() {
     frame(&d, n + 5).unwrap();
     let s = d.stop().unwrap();
     assert!(s.inputs().iter().all(|i| *i == Input::default()) && s.setup.plain());
+}
+
+// ---- 승인
+
+/// 승인을 물을 수 있는 것의 표시
+fn id(d: &Desk) -> String {
+    until(d, "검수", |s| s["approval"]["id"].is_string())["approval"]["id"].as_str().unwrap().into()
+}
+
+impl Place {
+    fn lock(&self) -> Option<Vec<u8>> {
+        fs::read(self.at("spec.lock")).ok()
+    }
+    /// 터미널에서 `moru accept` 를 하고 y 를 누른 것과 같다
+    fn accept_in_terminal(&self) {
+        Proposal::of(project::open(&self.top.join("project")).unwrap().ok().unwrap()).unwrap().accept("terminal").unwrap();
+    }
+}
+
+const NEVER: fn(&Letter) -> Result<bool, String> = |_| panic!("묻지 말아야 할 때 확인 창이 뜸");
+
+#[test]
+fn a_person_approves_the_spec_and_both_sides_see_it() {
+    let p = Place::new();
+    let d = p.opened();
+    let s = d.state();
+    let a = &s["approval"];
+    assert_eq!((&a["is"], &a["can"], &a["first"], &a["last"]), (&json!("needed"), &json!(true), &json!(true), &Value::Null), "{a}");
+    assert_eq!((&s["check"]["status"], &s["check"]["spec"]["state"]), (&json!("PARTIAL"), &json!("미승인")), "검수 통과는 승인이 아니다");
+
+    // 그만두면 아무것도 적히지 않는다
+    let before = all(&p.top);
+    d.approve(&id(&d), |_| Ok(false)).unwrap();
+    assert_eq!(d.state()["answer"], json!({ "good": false, "said": "승인하지 않았습니다" }));
+    d.approve(&id(&d), |_| Err("창을 띄우지 못함".into())).unwrap();
+    assert_eq!(d.state()["answer"]["good"], false);
+    assert!(all(&p.top) == before);
+
+    // 확인 창에는 대상, 바뀐 것, 검수, 보지 않은 것이 있고, 답하기 전에는 아무것도 적히지 않는다
+    let mut seen = None;
+    d.approve(&id(&d), |l| {
+        assert!(all(&p.top) == before, "묻는 동안 파일이 바뀜");
+        seen = Some(l.clone());
+        Ok(true)
+    })
+    .unwrap();
+    let l = seen.unwrap();
+    let dir = s["project"]["dir"].as_str().unwrap();
+    for part in [dir, "처음 하는 승인", "best_grows", "step best >= old(best)", "최고 기록은 줄지 않는다", "기계의 검수: 증명", "기계가 검수하지 않은 것", "승인하면"]
+    {
+        assert!(l.body.contains(part), "{part} 가 없음: {}", l.body);
+    }
+    assert!(l.head.contains("project"));
+    let s = until(&d, "승인된 것이 보이기", |s| s["approval"]["is"] == "approved");
+    assert_eq!((&s["answer"]["said"], &s["check"]["spec"]["state"], &s["approval"]["can"], &s["approval"]["last"]["via"]), (&json!("승인했습니다"), &json!("승인됨"), &json!(false), &json!("studio")));
+    // 터미널이 적는 것과 바이트까지 같다
+    let ours = p.lock().unwrap();
+    fs::remove_file(p.at("spec.lock")).unwrap();
+    project::open(&p.top.join("project")).unwrap().ok().unwrap().accept().unwrap();
+    assert_eq!(p.lock().unwrap(), ours);
+    // 승인할 것이 없으면 묻지도 않는다
+    until(&d, "승인", |s| s["approval"]["is"] == "approved");
+    assert!(d.approve(&id(&d), NEVER).unwrap_err().contains("승인할 것이 없습니다"));
+
+    // 명세가 바뀌면 풀리고, 터미널에서 승인하면 곧 보인다
+    fs::write(p.at("spec/spec.moru"), SPEC.replace(">=", ">")).unwrap();
+    let s = until(&d, "바뀐 것이 보이기", |s| s["approval"]["is"] == "failed");
+    assert!(s["approval"]["why"][0].as_str().unwrap().contains("검수를 통과하지 못했습니다"), "{s}");
+    assert_eq!(s["answer"], Value::Null, "옛 승인의 말이 남음");
+    assert!(d.approve(&id(&d), NEVER).is_err(), "검수에 실패한 명세를 물음");
+    fs::write(p.at("spec/spec.moru"), format!("{SPEC}rule t_grows for BEST: step t >= old(t)\n")).unwrap();
+    let s = until(&d, "바뀐 것이 보이기", |s| s["approval"]["is"] == "changed");
+    assert_eq!(
+        (&s["approval"]["changes"][0]["how"], &s["approval"]["changes"][0]["name"], &s["approval"]["files"]),
+        (&json!("추가"), &json!("t_grows"), &json!([{ "how": "변경", "name": "spec/spec.moru" }]))
+    );
+    p.accept_in_terminal();
+    let s = until(&d, "터미널의 승인이 보이기", |s| s["approval"]["is"] == "approved");
+    assert_eq!(s["approval"]["last"]["via"], "terminal");
+}
+
+/// 화면이 보내는 것은 믿지 않는다. 확인하는 사이에 무엇이 바뀌면 승인은 없던 것이 된다
+#[test]
+fn forged_and_outdated_approvals_are_thrown_away() {
+    let p = Place::new();
+    let d = p.opened();
+    let good = id(&d);
+    for bad in ["", "sha256:0000", "../other", &good.to_uppercase(), &format!("{good} "), &format!("{}0", &good[..good.len() - 1]), &p.at("spec").display().to_string()] {
+        if bad != good {
+            assert!(d.approve(bad, NEVER).unwrap_err().contains("보고 있던 것이"), "{bad}");
+        }
+    }
+    // 화면이 옛것을 보고 있었다
+    fs::write(p.at("spec/spec.moru"), format!("{SPEC}rule t_grows for BEST: step t >= old(t)\n")).unwrap();
+    until(&d, "다시 검수하기", |s| s["approval"]["id"].is_string() && s["approval"]["id"] != good.as_str());
+    assert!(d.approve(&good, NEVER).is_err());
+
+    // 확인 창이 떠 있는 동안
+    let refused = |what: &str, change: &dyn Fn()| {
+        let now = id(&d);
+        let before = p.lock();
+        d.approve(&now, |_| {
+            // 창이 떠 있는 동안 또 청해도 하나만 뜬다
+            assert!(d.approve(&now, NEVER).unwrap_err().contains("이미 열려"));
+            change();
+            Ok(true)
+        })
+        .unwrap();
+        let s = d.state();
+        assert_eq!(s["answer"]["good"], false, "{what}: {s}");
+        assert_eq!(p.lock(), before, "{what}: 승인이 적힘");
+        assert!(!p.at(".moru").exists());
+    };
+    refused("규칙이 바뀜", &|| fs::write(p.at("spec/spec.moru"), SPEC).unwrap());
+    until(&d, "다시 검수하기", |s| s["approval"]["changes"].as_array().is_some_and(|c| c.iter().all(|c| c["name"] != "t_grows")));
+    refused("소스가 바뀜", &|| fs::write(p.at("src/game.moru"), format!("{GAME}// 한 줄\n")).unwrap());
+    fs::write(p.at("src/game.moru"), GAME).unwrap();
+    std::thread::sleep(Duration::from_millis(1300));
+    refused("소스가 사라짐", &|| fs::remove_file(p.at("src/game.moru")).unwrap());
+    fs::write(p.at("src/game.moru"), GAME).unwrap();
+    std::thread::sleep(Duration::from_millis(1300));
+    // 묻는 동안 다른 프로젝트를 열면 어느 쪽에도 적히지 않는다
+    fs::create_dir_all(p.top.join("other/src")).unwrap();
+    fs::write(p.top.join("other/src/a.moru"), GAME).unwrap();
+    d.approve(&id(&d), |_| d.open(&p.top.join("other")).map(|_| true)).unwrap();
+    assert!(p.lock().is_none() && !p.top.join("other/spec.lock").exists());
+    // 창이 엔진 안의 문제로 죽어도 다음 승인을 막지 않는다
+    let now = id(&d);
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.approve(&now, |_| panic!("시험으로 죽임"))));
+    assert!(died.is_err());
+    d.approve(&now, |_| Ok(true)).unwrap();
+    assert!(p.top.join("other/spec.lock").exists());
+}
+
+/// 검수가 끝나기 전, 읽을 수 없을 때, 열지 않았을 때는 물을 것이 없다. 승인 기록을 손으로 고친 것은 드러난다
+#[test]
+fn there_is_nothing_to_approve_without_a_checked_spec() {
+    let p = Place::new();
+    let d = p.desk();
+    assert!(d.approve("", NEVER).is_err() && d.refuse("", Answer::Reject, "까닭").is_err());
+    fs::write(p.at("src/game.moru"), "game {").unwrap();
+    d.open(&p.top.join("project")).unwrap();
+    let s = until(&d, "읽지 못한 것이 보이기", |s| s["approval"]["is"] == "failed");
+    assert!(s["approval"]["id"].is_null() && s["approval"]["can"] == false);
+    assert!(d.approve("", NEVER).is_err());
+
+    fs::write(p.at("src/game.moru"), GAME).unwrap();
+    id(&d);
+    p.accept_in_terminal();
+    until(&d, "승인", |s| s["approval"]["is"] == "approved");
+    let lock = String::from_utf8(p.lock().unwrap()).unwrap();
+    fs::write(p.at("spec.lock"), lock.replace("old(best)", "0")).unwrap();
+    let s = until(&d, "고친 기록이 드러나기", |s| s["approval"]["is"] == "changed");
+    assert_eq!((&s["approval"]["last"], &s["approval"]["changes"][0]["old"]), (&Value::Null, &json!("rule best_grows for BEST: step best >= 0")), "{s}");
+}
+
+/// 거절과 수정 요청은 까닭과 함께 적히고, 아무것도 승인하지 않는다
+#[test]
+fn refusing_is_written_down_and_grants_nothing() {
+    let p = Place::new();
+    let d = p.opened();
+    let now = id(&d);
+    assert!(d.refuse(&now, Answer::Reject, " \n ").unwrap_err().contains("까닭"));
+    assert!(d.refuse(&now, Answer::Approve, "승인").is_err(), "거절하는 길로 승인됨");
+    assert!(d.refuse("sha256:0", Answer::Reject, "까닭").is_err());
+    assert!(d.refuse(&now, Answer::Reject, &"가".repeat(5000)).is_err());
+    assert!(!p.at(".moru").exists());
+    d.refuse(&now, Answer::Reject, "규칙이 너무 느슨하다").unwrap();
+    d.refuse(&now, Answer::Change, "기록은 100까지만\r\n둘째 줄\u{7}").unwrap();
+    let read = |n: u32| serde_json::from_str::<Value>(&fs::read_to_string(p.at(&format!(".moru/reviews/{n}.json"))).unwrap()).unwrap();
+    assert_eq!((&read(1)["of"], &read(1)["answer"], &read(1)["hash"], &read(1)["notes"][0]["state"]), (&json!("spec"), &json!("reject"), &json!(now), &json!("open")));
+    assert_eq!((&read(2)["answer"], &read(2)["notes"][0]["say"]), (&json!("change"), &json!("기록은 100까지만\n둘째 줄")));
+    assert!(p.lock().is_none() && d.state()["approval"]["is"] == "needed");
+    assert!(d.state()["answer"]["said"].as_str().unwrap().contains("reviews/2.json"));
+}
+
+/// 프로젝트의 글이 확인 창의 말처럼 보이거나, 보이지 않는 글자로 뜻을 숨기지 못한다
+#[test]
+fn a_letter_cannot_be_dressed_up() {
+    let p = Place::new();
+    fs::write(p.at("spec/spec.moru"), "intent BEST \"줄지 않는다\u{202e}\u{200b}\"\nrule best_grows for BEST: step best >= old(best)\nscenario s for BEST { wait 1 expect t == 1 }\n").unwrap();
+    let d = p.opened();
+    let mut body = String::new();
+    d.approve(&id(&d), |l| {
+        body = l.body.clone();
+        Ok(false)
+    })
+    .unwrap();
+    assert!(body.contains("줄지 않는다\\u{202e}\\u{200b}"), "{body}");
+    // 여러 줄인 시나리오는 모두 들여 쓴다
+    let story: Vec<_> = body.lines().skip_while(|l| !l.contains("scenario s")).take_while(|l| !l.is_empty()).collect();
+    assert!(story.len() >= 3 && story.iter().all(|l| l.starts_with("        ")), "{story:?}");
 }

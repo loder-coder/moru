@@ -50,6 +50,7 @@ jobs:
           - { name: 소리 합성·믹서·음량, suite: --test sound }
           - { name: MCP, suite: --test mcp }
           - { name: 파일 보안, suite: --test security }
+          - { name: 승인·대장·주석·후보, suite: --test approval --test registry --test past --test review }
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $env:RUST --profile minimal

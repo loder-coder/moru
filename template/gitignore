@@ -4,4 +4,6 @@ proof/REPORT.md
 proof/play.save.json
 # 이름을 붙이지 않아 저절로 남은 플레이. 필요 없으면 지워도 된다
 proof/play/auto/
+# 여럿이 함께 쓰지 않게 잠깐 두는 표시
+.moru/artifacts.busy
 *.exe

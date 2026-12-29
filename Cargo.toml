@@ -5,6 +5,8 @@ edition = "2021"
 description = "AI가 쓰고 기계가 검수하는 2D 게임 언어/컴파일러/엔진"
 
 [dependencies]
+# png 가 이미 쓰는 것이다. git 의 압축을 푸는 데 함께 쓴다 (src/past.rs)
+flate2 = "1"
 minifb = "0.28"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

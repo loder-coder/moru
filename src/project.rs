@@ -1,5 +1,6 @@
 //! 프로젝트 하나의 검수: 읽기 → 증명 → 실행 확인 → 의도 추적 → 명세 잠금 → 판정.
 
+use crate::approval::Change;
 use crate::code::{compile, Code};
 use crate::diag::{Diag, Loc, Sources};
 use crate::fence::Fence;
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub struct Project {
     pub dir: PathBuf,
     pub src: Sources,
@@ -21,7 +23,8 @@ pub struct Project {
 /// 소스 파일 하나의 크기
 const SOURCE: u64 = 4 << 20;
 
-fn files(f: &Fence) -> Result<Vec<(String, String, bool)>, String> {
+/// 소스와 명세의 파일들: (이름, 글, 명세인가)
+pub fn files(f: &Fence) -> Result<Vec<(String, String, bool)>, String> {
     let mut v = vec![];
     for (sub, spec) in [("src", false), ("spec", true)] {
         for n in f.list(sub, ".moru")? {
@@ -40,8 +43,13 @@ pub fn open(dir: &Path) -> Result<Result<Project, Vec<Diag>>, String> {
     }
     let f = Fence::new(dir)?;
     let art = crate::picture::folder(&f)?;
-    let (src, p) = crate::check::load(&files(&f)?, &art);
-    Ok(p.map(|p| Project { dir: dir.into(), src, p, art }))
+    Ok(made(dir, &files(&f)?, art))
+}
+
+/// 디스크에 없는 내용으로 프로젝트를 만든다: 옛 판이나 후보를 넣어 볼 때. 파일은 (이름, 글, 명세인가)
+pub fn made(dir: &Path, files: &[(String, String, bool)], art: crate::check::Art) -> Result<Project, Vec<Diag>> {
+    let (src, p) = crate::check::load(files, &art);
+    p.map(|p| Project { dir: dir.into(), src, p, art })
 }
 
 /// 입력 기록 하나의 크기
@@ -60,10 +68,25 @@ pub fn record(t: &Trace) -> String {
     format!("seed {}\n{}\n", t.seed, t.show())
 }
 
+/// 디스크의 spec.lock. 없으면 None
+pub(crate) fn lock_bytes(dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let f = Fence::new(dir)?;
+    if f.has("spec.lock") {
+        f.read("spec.lock", SOURCE).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// 승인 대상 전체의 해시. 띄어쓰기를 고르게 한 JSON 으로 낸다
+pub(crate) fn contract_hash(c: &BTreeMap<String, String>) -> String {
+    crate::sha::sha256(serde_json::to_string(c).unwrap().as_bytes())
+}
+
 impl Project {
     /// 승인 대상: 의도, 규칙 문장, 규칙이 쓰는 이름들의 뜻, 그리고 증명 없이 믿는 것.
     /// 상수 하나만 고쳐도 규칙의 뜻이 달라지고, assume 하나면 무엇이든 증명되므로 함께 잠근다.
-    fn contract(&self) -> BTreeMap<String, String> {
+    pub(crate) fn contract(&self) -> BTreeMap<String, String> {
         let p = &self.p;
         let mut m = BTreeMap::new();
         for i in &p.intents {
@@ -80,23 +103,32 @@ impl Project {
         m
     }
 
+    pub(crate) fn contract_hash(&self) -> String {
+        contract_hash(&self.contract())
+    }
+
+    /// 승인된 명세. 없거나 읽을 수 없으면 None
+    pub(crate) fn locked(&self) -> Option<BTreeMap<String, String>> {
+        let s = Fence::new(&self.dir).and_then(|f| f.text("spec.lock", SOURCE)).ok()?;
+        Some(serde_json::from_str(&s).unwrap_or_default())
+    }
+
+    /// 승인된 명세(spec.lock 의 내용)와 다른 곳들
+    pub(crate) fn changes(&self, lock: Option<&[u8]>) -> Vec<Change> {
+        let old: BTreeMap<String, String> = lock.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+        let new = self.contract();
+        let mut d: Vec<Change> = new.iter().filter(|(k, v)| old.get(*k) != Some(v)).map(|(k, v)| Change { what: k.clone(), old: old.get(k).cloned(), new: Some(v.clone()) }).collect();
+        d.extend(old.into_iter().filter(|o| !new.contains_key(&o.0)).map(|(k, v)| Change { what: k, old: Some(v), new: None }));
+        d
+    }
+
     pub fn lock(&self) -> Lock {
         let Ok(s) = Fence::new(&self.dir).and_then(|f| f.text("spec.lock", SOURCE)) else { return Lock::None };
-        let old: BTreeMap<String, String> = serde_json::from_str(&s).unwrap_or_default();
-        let new = self.contract();
-        let mut d = vec![];
-        for (k, v) in &new {
-            match old.get(k) {
-                None => d.push(format!("추가 {k}: {v}")),
-                Some(o) if o != v => d.push(format!("변경 {k}: {o}  ⇒  {v}")),
-                _ => {}
-            }
-        }
-        d.extend(old.iter().filter(|o| !new.contains_key(o.0)).map(|(k, v)| format!("삭제 {k}: {v}")));
+        let d = self.changes(Some(s.as_bytes()));
         if d.is_empty() {
             Lock::Same
         } else {
-            Lock::Changed(d)
+            Lock::Changed(d.iter().map(|c| c.to_string()).collect())
         }
     }
 

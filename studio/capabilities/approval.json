@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "approval",
+  "description": "승인을 묻는 Windows 의 창을 띄워 달라고 청하는 것. 여기의 명령은 승인하지 못한다. 답은 그 창에서만 나온다",
+  "windows": ["main"],
+  "permissions": ["approval:allow-ask"]
+}

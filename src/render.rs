@@ -127,15 +127,21 @@ pub struct Canvas {
     style: Style,
     /// 있으면 색 대신 번호를 칠한다: 비치지 않게 처음 덮은 그리기
     trace: Option<Trace>,
+    /// 아무것도 칠하지 않는다. 무엇을 그리는지만 알고 싶을 때
+    blind: bool,
 }
 
 impl Canvas {
     pub fn new(w: i64, h: i64) -> Canvas {
-        Canvas { w, h, px: vec![0; (w * h) as usize], style: Style::plain([0, 0, w, h]), trace: None }
+        Canvas { w, h, px: vec![0; (w * h) as usize], style: Style::plain([0, 0, w, h]), trace: None, blind: false }
     }
     /// 어느 점을 누가 칠했는지 보는 화면
     pub fn traced(w: i64, h: i64) -> Canvas {
         Canvas { trace: Some(Trace { me: 0, last: vec![(0, 0); (w * h) as usize], mark: Mark::default() }), ..Canvas::new(w, h) }
+    }
+    /// 점이 없는 화면. 그리기를 불러도 칠하지 않는다
+    pub fn blind(w: i64, h: i64) -> Canvas {
+        Canvas { w, h, px: vec![], style: Style::plain([0, 0, w, h]), trace: None, blind: true }
     }
     /// traced 에서 칠한다. id 는 1부터이고 저마다 다르다
     pub fn mark(&mut self, id: u32, d: Draw, a: &[i64; 5], text: &str, style: &Style, sprites: &[SpriteD]) -> Mark {
@@ -149,25 +155,38 @@ impl Canvas {
         self.trace.as_ref().map_or((0, 0), |t| t.last[i])
     }
 
-    /// 점 하나를 a 의 세기로 칠했다고 적는다
-    fn note(&mut self, i: usize, a: u32) {
+    /// 가로로 이어진 점들을 저마다의 세기로 칠했다고 적는다. `a` 는 왼쪽에서 k 번째 점의 세기다.
+    /// 보이지 않는 점(0)은 칠한 것이 아니고, 같은 점을 두 번 칠해도 한 번이다
+    fn note_row(&mut self, x0: i64, x1: i64, y: i64, a: impl Fn(usize) -> u32) {
+        let at = (y * self.w + x0) as usize..(y * self.w + x1) as usize;
+        let solid = self.style.blend == Blend::Alpha;
         let t = self.trace.as_mut().unwrap();
-        // 보이지 않는 점은 칠한 것이 아니고, 같은 점을 두 번 칠해도 한 번이다
-        if a == 0 {
-            return;
-        }
-        if t.last[i].0 != t.me {
-            t.last[i] = (t.me, a as u8);
-            t.mark.wrote += 1;
-            if self.px[i] == 0 {
-                t.mark.visible += 1;
-                let (x, y) = (i as i64 % self.w, i as i64 / self.w);
-                let v = t.mark.area.get_or_insert([x, y, x, y]);
-                *v = [v[0].min(x), v[1].min(y), v[2].max(x), v[3].max(y)];
+        let me = t.me;
+        let (mut wrote, mut seen, mut lo, mut hi) = (0, 0, i64::MAX, -1);
+        for (k, (last, px)) in t.last[at.clone()].iter_mut().zip(&mut self.px[at]).enumerate() {
+            let a = a(k);
+            if a == 0 {
+                continue;
+            }
+            if last.0 != me {
+                *last = (me, a as u8);
+                wrote += 1;
+                if *px == 0 {
+                    seen += 1;
+                    lo = lo.min(k as i64);
+                    hi = k as i64;
+                }
+            }
+            if solid && a == 255 && *px == 0 {
+                *px = me;
             }
         }
-        if a == 255 && self.style.blend == Blend::Alpha && self.px[i] == 0 {
-            self.px[i] = t.me;
+        t.mark.wrote += wrote;
+        t.mark.visible += seen;
+        if seen > 0 {
+            let (l, r) = (x0 + lo, x0 + hi);
+            let v = t.mark.area.get_or_insert([l, y, r, y]);
+            *v = [v[0].min(l), v[1].min(y), v[2].max(r), v[3].max(y)];
         }
     }
 
@@ -180,9 +199,7 @@ impl Canvas {
         }
         let a = self.style.alpha as u32;
         if self.trace.is_some() {
-            for y in y0..y1 {
-                (y * self.w + x0..y * self.w + x1).for_each(|i| self.note(i as usize, a));
-            }
+            (y0..y1).for_each(|y| self.note_row(x0, x1, y, |_| a));
             return;
         }
         let n = (x1 - x0) as usize;
@@ -210,9 +227,7 @@ impl Canvas {
         if self.trace.is_some() {
             for (k, row) in see.rows.enumerate() {
                 let src = &s.px[row * s.w as usize..][see.cols.clone()];
-                for (i, p) in src.iter().enumerate() {
-                    self.note(see.at + k * see.wide + if flip { src.len() - 1 - i } else { i }, part(*p));
-                }
+                self.note_row(x0, x1, y0 + k as i64, |i| part(src[if flip { src.len() - 1 - i } else { i }]));
             }
             return;
         }
@@ -251,7 +266,7 @@ impl Canvas {
 
     /// 그리기 하나. 좌표는 화면의 점이다. 한 그리기는 같은 점을 두 번 칠하지 않는다: 두 번 섞이면 진해진다
     pub fn paint(&mut self, d: Draw, a: &[i64; 5], text: &str, style: &Style, sprites: &[SpriteD]) {
-        if style.alpha == 0 {
+        if style.alpha == 0 || self.blind {
             return;
         }
         self.style = *style;

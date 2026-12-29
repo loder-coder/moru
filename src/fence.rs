@@ -100,6 +100,17 @@ impl Fence {
         fs::canonicalize(path).is_ok_and(|p| p.starts_with(&self.root))
     }
 
+    /// 그 자리에 무엇이든 있는가. 밖을 가리키는 링크도 있는 것이다 (읽으면 오류가 난다)
+    pub fn has(&self, path: &str) -> bool {
+        parts(path).is_ok_and(|v| fs::symlink_metadata(v.iter().fold(self.root.clone(), |d, p| d.join(p))).is_ok())
+    }
+
+    /// 고친 지 얼마나 되었는가
+    pub fn age(&self, path: &str) -> Option<std::time::Duration> {
+        let at = parts(path).ok()?.iter().fold(self.root.clone(), |d, p| d.join(p));
+        fs::symlink_metadata(at).ok()?.modified().ok()?.elapsed().ok()
+    }
+
     /// 프로젝트 안의 파일을 읽는다. `most` 보다 크면 읽지 않는다
     pub fn read(&self, path: &str, most: u64) -> Result<Vec<u8>, String> {
         let at = parts(path)?.iter().fold(self.root.clone(), |d, p| d.join(p));
@@ -162,20 +173,27 @@ impl Fence {
     }
 
     /// 아직 없는 이름에만 쓴다. 이미 있으면 거짓.
-    /// 빈 파일로 이름부터 차지하고 내용을 바꿔 끼운다: 도중에 꺼져도 반만 적힌 내용은 남지 않는다
+    /// 다 적은 파일에 그 이름을 하나 더 붙인다. 이름 붙이기는 이미 있으면 실패하므로 여럿이 겨루어도 하나만 되고,
+    /// 빈 파일이나 반만 적힌 파일이 그 이름으로 보이는 때가 없다
     pub fn create(&self, path: &str, bytes: &[u8]) -> Result<bool, String> {
         let mut p = parts(path)?;
         let file = p.pop().unwrap();
         let to = if p.is_empty() { self.root.clone() } else { self.folder(&p.join("/"))? }.join(file);
-        match fs::OpenOptions::new().write(true).create_new(true).open(&to) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(said(path, e)),
-            Ok(_) => {}
+        if fs::symlink_metadata(&to).is_ok_and(|m| !m.is_dir()) {
+            return Ok(false);
         }
-        replace(&to, bytes).map(|_| true).map_err(|e| {
-            let _ = fs::remove_file(&to);
-            said(path, e)
-        })
+        let tmp = spare(&to);
+        let made = fill(&tmp, bytes).and_then(|_| match fs::hard_link(&tmp, &to) {
+            // 이름을 더 붙일 수 없는 디스크(FAT)에서는 이름부터 차지하고 적는다
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && fs::symlink_metadata(&to).is_err() => fill(&to, bytes),
+            r => r,
+        });
+        let _ = fs::remove_file(&tmp);
+        match made {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(said(path, e)),
+        }
     }
 }
 
@@ -201,14 +219,24 @@ pub fn replace(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if fs::symlink_metadata(to).is_ok_and(|m| m.is_dir()) {
         return Err(std::io::Error::other("같은 이름의 폴더가 있음"));
     }
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
-    let tmp = to.with_file_name(format!(".moru-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let made = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all())).and_then(|_| fs::rename(&tmp, to));
+    let tmp = spare(to);
+    let made = fill(&tmp, bytes).and_then(|_| fs::rename(&tmp, to));
     if made.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     made
+}
+
+/// 옆에 잠시 둘 이름. 같은 이름을 둘이 쓰지 않는다
+fn spare(to: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    to.with_file_name(format!(".moru-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// 없던 이름에 적고 디스크까지 내린다
+fn fill(at: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).create_new(true).open(at).and_then(|mut f| f.write_all(bytes).and_then(|_| if bytes.is_empty() { Ok(()) } else { f.sync_all() }))
 }
 
 #[cfg(test)]
@@ -235,6 +263,30 @@ mod tests {
         assert!(f.create("../x", b"").is_err() && f.create("a/b", b"") != Ok(true));
         f.remove("a/b/7.txt").unwrap();
         assert!(f.list("a/b", ".txt").unwrap().len() == 39 && f.remove("a/b/7.txt").is_err() && f.remove("../x").is_err() && f.remove("a/b").is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 새 파일은 다 적힌 채로 나타난다. 빈 파일이 먼저 보이면 그 틈에 다른 이가 끼어들거나 반만 읽는다.
+    #[test]
+    fn a_new_file_appears_whole() {
+        let d = std::env::temp_dir().join(format!("moru-whole-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = Fence::new(&d).unwrap();
+        let text = vec![b'x'; 40_000];
+        for n in 0..60 {
+            let to = format!("{n}.txt");
+            std::thread::scope(|s| {
+                let seen = s.spawn(|| loop {
+                    if let Ok(b) = fs::read(d.join(&to)) {
+                        break b.len();
+                    }
+                });
+                assert_eq!(f.create(&to, &text), Ok(true));
+                assert_eq!(seen.join().unwrap(), text.len());
+            });
+        }
+        assert!(f.list("", ".tmp").unwrap_or_default().is_empty() && fs::read_dir(&d).unwrap().count() == 60);
         fs::remove_dir_all(&d).unwrap();
     }
 

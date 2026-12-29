@@ -10,7 +10,7 @@ use crate::code::{Code, Wrap, KEYS_NOW, PREV, STATE};
 use crate::diag::Loc;
 use crate::fence::Fence;
 use crate::ir::{self, Blend, Draw, Kind, Program, St, K, S};
-use crate::render::Canvas;
+use crate::render::{Canvas, Style};
 use crate::scene::Paint;
 use crate::session::Session;
 use crate::sim;
@@ -430,13 +430,18 @@ struct Stroke {
     area: Option<[i64; 4]>,
 }
 
-/// 지금 화면을 이루는 그리기들. 아래에 칠한 것부터
-fn strokes(vm: &mut Vm) -> Vec<Stroke> {
+/// 지금 화면을 그리며 부른 그리기들. 아래에 칠한 것부터
+fn drawn(vm: &mut Vm) -> Vec<Stroke> {
     let before = vm.watch.replace(vec![]);
-    let _ = vm.draw(&mut Canvas::new(vm.c.w, vm.c.h));
+    let _ = vm.draw(&mut Canvas::blind(vm.c.w, vm.c.h));
     let seen = std::mem::replace(&mut vm.watch, before).unwrap();
     let stroke = |s: Seen| if let What::Draw(p) = s.what { Some(Stroke { line: s.lines.first().copied(), near: s.near, paint: *p, wrote: 0, visible: 0, area: None }) } else { None };
-    let mut out: Vec<Stroke> = seen.into_iter().filter_map(stroke).collect();
+    seen.into_iter().filter_map(stroke).collect()
+}
+
+/// 지금 화면을 이루는 그리기들과, 저마다 화면에 남긴 것
+fn strokes(vm: &mut Vm) -> Vec<Stroke> {
+    let mut out = drawn(vm);
     // 위의 것부터 거꾸로 칠하면, 새로 칠한 점이 곧 보이는 점이다. 비치는 것은 아래를 덮지 않는다
     let mut cv = Canvas::traced(vm.c.w, vm.c.h);
     for (i, s) in out.iter_mut().enumerate().rev() {
@@ -886,6 +891,58 @@ fn draw_name(c: &Code, s: &Stroke) -> String {
         Draw::Text | Draw::Centered => format!("text \"{}\"", s.paint.text.chars().take(60).collect::<String>()),
         Draw::Tiles(_) | Draw::Pick => String::new(),
     }
+}
+
+/// 상자(x, y, 폭, 높이) 안을 칠한 그리기 모두, 위에서부터. 비치는 것의 아래도, 다 가려진 것도 적는다.
+/// 같은 줄이 그린 같은 타일은 하나로 센다. `sprite` 는 그림을 그린 것이면 그 그림의 이름이다
+pub fn region(s: &Session, [x, y, w, h]: [i64; 4]) -> Result<Vec<Value>, String> {
+    const MOST: usize = 40;
+    let n = Names::new(s);
+    let r = [x.max(0), y.max(0), x.saturating_add(w).min(n.c.w), y.saturating_add(h).min(n.c.h)];
+    if r[0] >= r[2] || r[1] >= r[3] {
+        return Err(format!("화면(0..{} x 0..{}) 안의 상자가 아님", n.c.w - 1, n.c.h - 1));
+    }
+    let all = drawn(&mut s.wake());
+    let mut cv = Canvas::traced(n.c.w, n.c.h);
+    // 타일은 화면에 수천 개일 수 있으므로 글을 만들기 전에 층과 줄로 묶는다
+    type Tile = Option<(u16, Option<u32>)>;
+    let mut out: Vec<(Tile, Value)> = vec![];
+    for (i, d) in all.iter().enumerate().rev() {
+        // 상자 밖은 칠하지 않는다. 그래서 남긴 점의 수가 곧 상자 안의 수다
+        let (p, c) = (&d.paint, d.paint.style.clip);
+        let clip = [c[0].max(r[0]), c[1].max(r[1]), c[2].min(r[2]), c[3].min(r[3])];
+        if clip[0] >= clip[2] || clip[1] >= clip[3] {
+            continue;
+        }
+        let m = cv.mark(i as u32 + 1, p.draw, &p.args, &p.text, &Style { clip, ..p.style }, &n.c.sprites);
+        if m.wrote == 0 {
+            continue;
+        }
+        let key = p.tile.map(|t| (t.0, d.line));
+        if let Some((_, o)) = out.iter_mut().find(|o| key.is_some() && o.0 == key) {
+            for (k, v) in [("times", 1), ("pixels", m.wrote), ("visible", m.visible)] {
+                o[k] = (o[k].as_u64().unwrap_or(1) + v as u64).into();
+            }
+            continue;
+        }
+        let name = match p.tile {
+            Some((l, ..)) => format!("tile {}", n.c.layers[l as usize].name),
+            None => draw_name(n.c, d),
+        };
+        let mut o = json!({ "draw": name, "at": n.at(d.line), "source": d.line.map(|l| n.source(n.c.lines[l as usize].loc)), "pixels": m.wrote, "visible": m.visible });
+        if let Some(e) = d.near.first() {
+            o["of"] = n.entity_name(*e).into();
+        }
+        if let Draw::Image(i) = p.draw {
+            o["sprite"] = n.c.sprites[i].name.clone().into();
+        }
+        if (p.style.blend, p.style.alpha) != (Blend::Alpha, 255) {
+            o["blend"] = json!({ "mode": format!("{:?}", p.style.blend), "strength": p.style.alpha as u32 * 100 / 255 });
+        }
+        out.push((key, o));
+    }
+    out.truncate(MOST);
+    Ok(out.into_iter().map(|o| o.1).collect())
 }
 
 /// 지금 순간을 들여다본다. what: foes[2], foes, hp. at: 화면의 한 점. 둘 다 없으면 화면을 이루는 것들

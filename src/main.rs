@@ -20,6 +20,18 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
   moru build [폴더] [-o x.exe] 배포용 실행 파일 (검수 통과 + 명세 승인 필요)
   moru contract [폴더]         사람이 읽을 계약만 보기
   moru accept [폴더]           지금 명세를 승인 (사람이 실행)
+        --of \"map cave\"        대장의 결과물 하나를 승인
+        --pick hero/A          후보 하나를 골라 넣는다 (있던 것은 후보 폴더에 남는다)
+        --close 3.1            3번 답의 1번 주석을 보았으므로 닫는다
+  moru artifacts [폴더]        결과물 대장: 무엇이 바뀌었고, 검수와 승인이 필요한가
+        --json                 AI용 JSON 출력
+        --begin                대장을 쓰기 시작한다. 그 뒤로는 결과물마다 승인해야 배포판을 만든다
+        --agent <이름> --task <n>   check 와 함께: 이번에 바뀐 것을 만든 이
+  moru reviews [폴더]          사람이 남긴 거절, 수정 요청, 주석
+        --json                 AI용 JSON 출력
+        --answer 3.1 --say \"…\"  고친 뒤의 답. 닫는 것은 사람이 한다
+  moru candidate <파일> --of art/hero.png [-o 이름] [--say \"…\"]
+                               그림이나 소스를 후보로 둔다. 게임에는 섞이지 않는다
   moru audit [폴더]            코드를 일부러 망가뜨려 명세의 빈틈 찾기
         --all                  작은 변이까지 모두 보기
         --max <n>              변이 수 상한 (기본 300)
@@ -78,10 +90,9 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
             continue;
         };
         let value = match k {
-            "json" | "fast" | "all" | "replace" | "presets" => String::new(),
-            "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell" | "key" | "source" | "license" => {
-                v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다")))
-            }
+            "json" | "fast" | "all" | "replace" | "presets" | "begin" => String::new(),
+            "pick" | "close" | "answer" | "say" | "of" | "agent" | "task" | "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell"
+            | "key" | "source" | "license" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -121,15 +132,29 @@ fn main() {
             let p = open(&a);
             let level = if a.has("fast") { Level::Fast } else { Level::Full };
             let v = project::verify(&p, level);
+            let mut book = None;
             if level == Level::Full {
                 v.save(&p).unwrap_or_else(|e| eprintln!("검수 결과를 남기지 못함: {e}"));
+                // 대장을 쓰는 프로젝트면 결과물도 검수해 적는다. 쓰지 않으면 전과 똑같다
+                if ledger::read(&fence(&p.dir)).unwrap_or_else(|e| die(&e)).is_some_and(|l| registry::begun(&l)) {
+                    book = Some(registry::record(&p, Some(v.ok()), by(&a)).unwrap_or_else(|e| die(&e)));
+                }
             }
+            let failed = book.as_ref().is_some_and(|b| b.1.values().any(|r| r.is_err()));
             if a.has("json") {
-                println!("{}", serde_json::to_string_pretty(&v.json(&p.p)).unwrap());
+                let mut j = v.json(&p.p);
+                if let Some((shelf, found)) = &book {
+                    j["artifacts"] = registry::list(shelf, Some(found)).into();
+                }
+                println!("{}", serde_json::to_string_pretty(&j).unwrap());
             } else {
                 print!("{}", v.text(&p.p));
+                if let Some((shelf, found)) = &book {
+                    println!("\n결과물 대장");
+                    shown(shelf, Some(found), false);
+                }
             }
-            exit(if v.errors.is_empty() { 0 } else { 1 });
+            exit(if v.errors.is_empty() && !failed { 0 } else { 1 });
         }
         "run" => {
             let p = open(&a);
@@ -147,7 +172,13 @@ fn main() {
             let v = project::verify(&p, Level::Fast);
             println!("{}", v.report(&p.p).split("\n## 숫자").next().unwrap());
         }
+        "accept" if a.has("of") => accept_one(&a),
+        "accept" if a.has("pick") => accept_pick(&a),
+        "accept" if a.has("close") => close_note(&a),
+        "reviews" => reviews(&a),
+        "candidate" => candidate(&a),
         "accept" => accept(&a),
+        "artifacts" => artifacts(&a),
         "audit" => run_audit(&a),
         "sim" | "shot" => simulate(&a, cmd == "shot"),
         "sound" if a.has("presets") => presets(&a),
@@ -238,12 +269,187 @@ fn new(a: &Args) {
     println!("  cd \"{name}\"\n  moru run        견본을 해 본다\n  claude          만들고 싶은 게임을 말한다. 견본은 새 게임으로 바뀐다");
 }
 
-fn accept(a: &Args) {
-    // AI가 도구로 실행하면 표준 입력이 단말이 아니다. 자물쇠는 아니지만 실수로 승인하는 일은 막는다
+// AI가 도구로 실행하면 표준 입력이 단말이 아니다. 자물쇠는 아니지만 실수로 승인하는 일은 막는다
+fn only_a_person() {
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         die("승인은 사람이 터미널 창에서 직접 `moru accept` 를 실행해야 합니다.");
     }
+}
+
+fn yes_or_die() {
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+    if s.trim() != "y" {
+        die("승인하지 않았습니다.");
+    }
+}
+
+fn shelf(p: &Project) -> registry::Shelf {
+    let book = ledger::read(&fence(&p.dir)).unwrap_or_else(|e| die(&e)).unwrap_or_default();
+    registry::Input::of(p).and_then(|i| registry::Shelf::new(i, book)).unwrap_or_else(|e| die(&e))
+}
+
+/// 결과물 하나를 승인한다. 한꺼번에 승인하는 길은 없다
+fn accept_one(a: &Args) {
+    only_a_person();
+    let (p, name) = (open(a), a.get("of").unwrap());
+    if name == approval::SPEC {
+        return accept(a);
+    }
+    let s = shelf(&p);
+    let ask = registry::Ask::of(&p, &s, name).unwrap_or_else(|e| die(&e));
+    if let Some(why) = ask.why.first() {
+        die(why);
+    }
+    println!("{name}  ({}, {}판)\n", ask.thing.file, ask.version);
+    if !ask.thing.text.is_empty() {
+        println!("  {}", ask.thing.text);
+        ask.thing.with.iter().for_each(|(n, t)| println!("  {n}: {t}"));
+        println!();
+    }
+    println!("기계의 검수는 통과했습니다. 보고 들은 것이 원하는 것이 맞으면 y 를 입력하세요:");
+    yes_or_die();
+    ask.accept("terminal").unwrap_or_else(|e| die(&e));
+    println!("승인했습니다: {name}");
+}
+
+/// 후보 하나를 골라 넣는다
+fn accept_pick(a: &Args) {
+    only_a_person();
+    let (name, letter) = a.get("pick").unwrap().split_once('/').unwrap_or_else(|| die("--pick hero/A 꼴로 적습니다"));
+    let pick = candidates::Pick::of(&a.dir(), name, letter).unwrap_or_else(|e| die(&e));
+    if let Some(why) = pick.why.first() {
+        die(why);
+    }
+    println!("후보 {name}/{letter} 을(를) {} 에 넣습니다. {}", pick.set.of, pick.choice().say);
+    println!("있던 것은 {}/{name}/ 에 남습니다. 맞으면 y 를 입력하세요:", candidates::FOLDER);
+    yes_or_die();
+    let note = pick.accept("terminal").unwrap_or_else(|e| die(&e));
+    println!("{}", note.unwrap_or("넣고 승인했습니다.".into()));
+}
+
+/// `3.1`: 3번 답의 1번 주석
+fn numbered(s: &str) -> (u32, u32) {
+    s.split_once('.').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or_else(|| die("3.1 꼴로 적습니다 (3번 답의 1번 주석)"))
+}
+
+fn close_note(a: &Args) {
+    only_a_person();
+    let (k, n) = numbered(a.get("close").unwrap());
+    let c = review::Close::of(&open(a), k, n).unwrap_or_else(|e| die(&e));
+    println!("{}: {}\n답: {}\n\n고쳐진 것을 직접 보았으면 y 를 입력하세요:", c.of, c.note.say, c.note.reply.as_deref().unwrap_or("(아직 없음)"));
+    yes_or_die();
+    c.accept().unwrap_or_else(|e| die(&e));
+    println!("닫았습니다.");
+}
+
+fn reviews(a: &Args) {
+    let f = fence(&a.dir());
+    if let Some(at) = a.get("answer") {
+        let (k, n) = numbered(at);
+        review::reply(&f, k, n, a.get("say").unwrap_or("")).unwrap_or_else(|e| die(&e));
+        return println!("답했습니다. 닫는 것은 사람이 합니다.");
+    }
+    let all = review::all(&f).unwrap_or_else(|e| die(&e));
+    if a.has("json") {
+        let one = |(k, r): &(u32, Result<review::Review, String>)| match r {
+            Ok(r) => json!({ "review": k, "is": r }),
+            Err(e) => json!({ "review": k, "trouble": e }),
+        };
+        return println!("{}", serde_json::to_string_pretty(&all.iter().map(one).collect::<Vec<_>>()).unwrap());
+    }
+    for (k, r) in &all {
+        match r {
+            Err(e) => println!("{k}  {e}"),
+            Ok(r) => {
+                let answer = match r.answer {
+                    review::Answer::Approve => "승인",
+                    review::Answer::Reject => "거절",
+                    review::Answer::Change => "수정 요청",
+                };
+                println!("{k}  {answer}  {}  {}", r.candidate.as_ref().map_or(r.of.clone(), |c| format!("{} (후보 {c})", r.of)), r.at);
+                for n in &r.notes {
+                    let state = match n.state {
+                        review::State::Open => "열림",
+                        review::State::Answered => "답함",
+                        review::State::Closed => "닫음",
+                    };
+                    println!("    {k}.{}  {state}{}  {}", n.n, if n.keep { "  지킬 곳" } else { "" }, n.say.replace('\n', "\n        "));
+                    n.reply.iter().for_each(|r| println!("        답: {}", r.replace('\n', "\n        ")));
+                }
+            }
+        }
+    }
+    println!("답 {}개", all.len());
+}
+
+fn candidate(a: &Args) {
+    let (Some(from), Some(of)) = (a.pos.first(), a.get("of")) else { die("moru candidate <파일> --of art/hero.png") };
+    if !Path::new("src").is_dir() {
+        die("게임 폴더 안에서 실행하세요 (src/ 가 있는 곳).");
+    }
+    let f = fence(Path::new("."));
+    outside(&f, Path::new(from), "읽어 후보로 두");
+    let bytes = fence::load(Path::new(from), from, picture::MOST).unwrap_or_else(|e| die(&e));
+    let stem = Path::new(of).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = a.get("o").unwrap_or(&stem);
+    let letter = candidates::add(Path::new("."), name, candidates::New { of, bytes: &bytes, say: a.get("say").unwrap_or(""), by: by(a), origin: None }).unwrap_or_else(|e| die(&e));
+    println!("후보 {name}/{letter}. 사람이 Studio 에서 견주어 고르거나 moru accept --pick {name}/{letter} 로 넣습니다.");
+}
+
+/// 이번에 바뀐 것을 만든 이. 말해 주지 않으면 모른다고 둔다
+fn by(a: &Args) -> Option<serde_json::Value> {
+    let agent = a.get("agent")?;
+    Some(match a.get("task").and_then(|t| t.parse::<u64>().ok()) {
+        Some(t) => json!({ "agent": agent, "task": t }),
+        None => json!({ "agent": agent }),
+    })
+}
+
+/// 대장을 사람이 읽게. 좋은 것은 수만 말한다
+fn shown(s: &registry::Shelf, found: Option<&registry::Found>, all: bool) {
+    let rows = registry::list(s, found);
+    let word = |r: &serde_json::Value| match r["state"].as_str().unwrap() {
+        "changed" => "바뀜",
+        "stale" => "낡음",
+        "unchecked" => "확인 전",
+        "approval_required" => "승인 필요",
+        _ => "좋음",
+    };
+    for r in rows.iter().filter(|r| all || r["state"] != "good") {
+        let why: Vec<&str> = r["why"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let version = r["version"].as_u64().map_or("새것".into(), |v| format!("{v}판"));
+        println!("  {}  {}  {version}{}", word(r), r["name"].as_str().unwrap(), if why.is_empty() { String::new() } else { format!("  {}", why.join(" · ")) });
+    }
+    println!("  좋음 {} / 모두 {}", rows.iter().filter(|r| r["state"] == "good").count(), rows.len());
+}
+
+fn artifacts(a: &Args) {
     let p = open(a);
+    let mut s = shelf(&p);
+    if a.has("begin") && !s.begun() {
+        s = registry::record(&p, None, by(a)).unwrap_or_else(|e| die(&e)).0;
+        println!("결과물 대장을 시작했습니다 (.moru/artifacts.json). 이제 moru check 가 결과물도 검수하고, 결과물마다 승인해야 배포판을 만듭니다.\n");
+    }
+    if a.has("json") {
+        return println!("{}", serde_json::to_string_pretty(&json!({ "begun": s.begun(), "artifacts": registry::list(&s, None) })).unwrap());
+    }
+    for (k, l) in review::all(&fence(&p.dir)).unwrap_or_else(|e| die(&e)).iter().filter_map(|(k, r)| Some((k, r.as_ref().ok()?))) {
+        let open = l.notes.iter().filter(|n| n.state != review::State::Closed).count();
+        if open > 0 {
+            println!("답 {k} ({}) 에 닫지 않은 주석 {open}개. moru reviews 로 봅니다", l.of);
+        }
+    }
+    if !s.begun() {
+        println!("아직 결과물 대장을 쓰지 않습니다. 시작하려면 moru artifacts --begin\n");
+    }
+    shown(&s, None, true);
+}
+
+fn accept(a: &Args) {
+    only_a_person();
+    let ask = approval::Proposal::of(open(a)).unwrap_or_else(|e| die(&e));
+    let p = &ask.project;
     match p.lock() {
         Lock::Same => return println!("이미 승인된 명세와 같습니다."),
         Lock::Changed(d) => println!("승인된 명세에서 바뀐 것:\n  {}\n", d.join("\n  ")),
@@ -262,13 +468,10 @@ fn accept(a: &Args) {
         }
     }
     println!("이 명세가 원하는 게임이 맞으면 y 를 입력하세요:");
-    let mut s = String::new();
-    let _ = std::io::stdin().read_line(&mut s);
-    if s.trim() != "y" {
-        die("승인하지 않았습니다.");
-    }
-    p.accept().unwrap_or_else(|e| die(&e));
+    yes_or_die();
+    let done = ask.accept("terminal").unwrap_or_else(|e| die(&e));
     println!("승인했습니다 (spec.lock).");
+    done.note.iter().for_each(|n| println!("{n}"));
 }
 
 fn run_audit(a: &Args) {

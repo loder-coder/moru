@@ -15,7 +15,10 @@
       "mcp__moru__check",
       "mcp__moru__explain",
       "mcp__moru__guide",
-      "mcp__moru__art_check"
+      "mcp__moru__art_check",
+      "mcp__moru__notes",
+      "mcp__moru__note_answer",
+      "mcp__moru__candidate_add"
     ],
     "deny": [
       "Bash(moru accept *)",
@@ -23,6 +26,7 @@
       "PowerShell(moru accept *)",
       "PowerShell(*moru* accept*)",
       "Edit(/spec.lock)",
+      "Edit(/.moru/**)",
       "Edit(/proof/**)"
     ]
   }

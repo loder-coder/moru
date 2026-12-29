@@ -33,5 +33,6 @@
 | [0029](0029-studio-beside-the-engine.md) | Studio는 엔진 옆에 따로 선 크레이트이고, Node 없이 짓는다 | 지시에 따른 기술 판단 |
 | [0030](0030-raw-frames-on-request.md) | 미리보기는 날 점을 화면이 청할 때마다 한 장씩 건넨다 | 측정에 근거한 기술 판단 |
 | [0031](0031-the-page-only-asks.md) | 웹 화면은 청하기만 한다: 경로도 승인도 넘기지 못한다 | 지시에 따른 기술 판단 |
+| [0032](0032-approval-through-a-native-window.md) | Studio의 승인은 Windows의 확인 창에서만 나온다 (0031을 고침) | 지시에 따른 기술 판단 |
 
 뒤집을 때는 지우지 않고 새 번호로 적고, 옛 기록에 그 번호를 단다.

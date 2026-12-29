@@ -39,8 +39,9 @@ mygame/
   .moru/
     plan.json       작업 그래프와 상태
     tasks/<번호>/    지시, 결과, 로그, 화면
-    artifacts.json  결과물 대장: 버전, 기대는 것, 승인
-    reviews/        사람이 화면에 단 주석과 답
+    artifacts.json  결과물 대장: 버전, 기대는 것, 승인 ✔
+    reviews/        사람의 거절, 수정 요청, 주석과 AI의 답 ✔
+    candidates/     고르기 전의 후보와, 고르면서 밀려난 것 ✔
   agents/     (있으면) 이 프로젝트에만 더한 에이전트 정의
 ```
 
@@ -55,4 +56,4 @@ mygame/
 
 ## 옮기는 순서
 
-지금의 바이너리 하나를 한꺼번에 쪼개지 않는다. (1) `src/lib.rs`를 만들어 기존 모듈을 그대로 내보내고 `main.rs`는 명령줄만 남긴다 ✔. (2) `session`과 도구 목록(`mcp.rs`)을 더한다 ✔. (3) `studio/` 폴더에 Tauri 앱을 더한다 ✔ ([Studio의 구조](STUDIO_ARCHITECTURE.md)). 위 그림의 `studio`(작업 그래프, 역할, 승인)와 `agent`는 아직 없다. 크레이트를 나누는 것은 빌드 시간이 문제가 될 때 한다.
+지금의 바이너리 하나를 한꺼번에 쪼개지 않는다. (1) `src/lib.rs`를 만들어 기존 모듈을 그대로 내보내고 `main.rs`는 명령줄만 남긴다 ✔. (2) `session`과 도구 목록(`mcp.rs`)을 더한다 ✔. (3) `studio/` 폴더에 Tauri 앱을 더한다 ✔ ([Studio의 구조](STUDIO_ARCHITECTURE.md)). 위 그림의 `studio` 가운데 승인은 있고, 작업 그래프와 역할과 `agent`는 아직 없다. 크레이트를 나누는 것은 빌드 시간이 문제가 될 때 한다.

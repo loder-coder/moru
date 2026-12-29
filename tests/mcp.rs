@@ -709,3 +709,100 @@ fn saving_a_play_says_where_to_look() {
     assert!(v.get("look_here").is_none(), "{v}");
     c.close();
 }
+
+/// 사람이 남긴 말을 AI 가 읽고, 그 순간을 다시 열고, 답한다. 닫거나 고르거나 승인하는 길은 없다
+#[test]
+fn a_person_and_an_ai_talk_through_notes() {
+    use moru::review::{self, Answer, Moment, Note, Review};
+    use moru::session::{Session, Setup};
+    let dir = Temp::new("notes");
+    let f = moru::fence::Fence::new(&dir.0).unwrap();
+    let open = || moru::project::open(&dir.0).unwrap().unwrap();
+    moru::registry::record(&open(), Some(true), None).unwrap();
+    // 사람이 Studio 에서 멈추고 적은 것과 같다
+    let mut s = Session::of(open(), Setup::default()).unwrap();
+    s.step(&moru::sim::Trace::parse(1, "Start*1, _*20").unwrap().inputs().collect::<Vec<_>>(), None, &mut |_, _| {});
+    let shelf = moru::registry::Shelf::new(moru::registry::Input::of(&open()).unwrap(), Default::default()).unwrap();
+    let mut r = Review {
+        of: "draw".into(),
+        version: Some(1),
+        hash: shelf.things["draw"].hash.clone(),
+        answer: Answer::Change,
+        at: moru::ledger::now(),
+        candidate: None,
+        moment: Some(Moment::of(&s).unwrap()),
+        notes: vec![],
+    };
+    r.notes.push(Note { n: 1, area: Some([20, 9, 4, 4]), say: "점을 더 크게".into(), drawn_by: moru::watch::region(&s, [20, 9, 4, 4]).unwrap(), ..Note::default() });
+    r.notes.push(Note { n: 2, area: Some([0, 30, 8, 8]), keep: true, ..Note::default() });
+    review::seal(&open(), &mut r).unwrap();
+    review::add(&f, &r).unwrap();
+    let grants = || (std::fs::read(dir.0.join(".moru/artifacts.json")).unwrap(), dir.0.join("spec.lock").exists());
+    let before = grants();
+
+    let mut c = Client::new(&dir, true);
+    c.hello();
+    let v = c.good("notes", json!({}));
+    let r = &v["open"][0];
+    assert_eq!((&r["review"], &r["of"], &r["notes"][0]["say"], &r["notes"][0]["state"]), (&json!(1), &json!("draw"), &json!("점을 더 크게"), &json!("open")));
+    assert_eq!(r["notes"][0]["drawn_by"][0]["at"], "src/game.moru:13");
+    assert!(r["notes"][1]["keep"] == true && r["notes"][1]["keep_broken"].is_null());
+    // 적힌 순간을 그대로 다시 연다
+    let m = &r["moment"];
+    let mut at = json!({ "seed": m["seed"] });
+    at["input"] = m["input"].clone();
+    assert_eq!(c.good("game_start", at)["tick"], m["tick"]);
+    let v = c.good("game_inspect", json!({ "x": 20, "y": 9, "w": 4, "h": 4 }));
+    assert_eq!(
+        v["painted_by_top_first"].as_array().unwrap().iter().map(|d| (d["at"].clone(), d["pixels"].clone())).collect::<Vec<_>>(),
+        [(json!("src/game.moru:13"), json!(4)), (json!("src/game.moru:13"), json!(16))],
+        "{v}"
+    );
+    for bad in [json!({ "w": 4, "h": 4 }), json!({ "x": 1, "y": 1, "w": 4 }), json!({ "x": 64, "y": 0, "w": 4, "h": 4 })] {
+        c.bad("game_inspect", bad);
+    }
+
+    // 고치다가 지킬 곳을 건드리면 곧바로 안다
+    std::fs::write(dir.0.join("src/game.moru"), GAME.replace("rect(n, 10, 2, 2, #ffffff)", "rect(n, 10, 4, 4, #ffffff) rect(0, 30, 2, 2, #ff0000)")).unwrap();
+    assert!(c.good("notes", json!({}))["open"][0]["notes"][1]["keep_broken"].is_string());
+    std::fs::write(dir.0.join("src/game.moru"), GAME.replace("rect(n, 10, 2, 2, #ffffff)", "rect(n, 10, 4, 4, #ffffff)")).unwrap();
+    assert!(c.good("notes", json!({}))["open"][0]["notes"][1]["keep_broken"].is_null());
+
+    // 답해도 열려 있고, 닫는 길은 없다
+    c.good("note_answer", json!({ "review": 1, "note": 1, "say": "네 배로 키웠습니다" }));
+    for bad in [
+        json!({ "review": 1, "note": 1, "say": " " }),
+        json!({ "review": 1, "note": 9, "say": "x" }),
+        json!({ "review": 9, "note": 1, "say": "x" }),
+        json!({ "review": 1, "note": 1, "say": "x", "state": "closed" }),
+    ] {
+        c.bad("note_answer", bad);
+    }
+    let v = c.good("notes", json!({}));
+    assert_eq!((&v["open"][0]["notes"][0]["state"], &v["open"][0]["notes"][0]["reply"]), (&json!("answered"), &json!("네 배로 키웠습니다")));
+    let all = review::all(&f).unwrap();
+    let close = moru::review::Close { dir: dir.0.clone(), review: 1, of: "draw".into(), note: all[0].1.as_ref().unwrap().notes[0].clone() };
+    close.accept().unwrap();
+    assert_eq!(c.good("notes", json!({}))["open"][0]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(c.good("notes", json!({ "all": true }))["open"][0]["notes"].as_array().unwrap().len(), 2);
+    assert!(c.bad("note_answer", json!({ "review": 1, "note": 1, "say": "다시" })).contains("닫"));
+
+    // 후보는 두기만 한다
+    let text = GAME.replace("n + 1, 50", "n + 2, 50");
+    let v = c.good("candidate_add", json!({ "name": "speed", "of": "src/game.moru", "text": text, "say": "두 배 빠르게" }));
+    assert_eq!(v["candidate"], "speed/A");
+    for (of, t) in [("src/../spec/spec.moru", "x"), ("spec/spec.moru", SPEC), ("art/a.png", "x"), (".moru/artifacts.json", "{}"), ("src/none.moru", GAME), ("src/game.moru", "game {")] {
+        c.bad("candidate_add", json!({ "name": "other", "of": of, "text": t }));
+    }
+    assert!(!std::fs::read_to_string(dir.0.join("src/game.moru")).unwrap().contains("n + 2"));
+    std::fs::create_dir_all(dir.0.join("raw")).unwrap();
+    std::fs::create_dir_all(dir.0.join("art")).unwrap();
+    let paint = |red: u8| moru::picture::write(&moru::snap::Img { w: 8, h: 8, px: (0..64).map(|i| if i % 9 == 0 { [0, 0, 255, 255] } else { [red, 0, 0, 255] }).collect() });
+    std::fs::write(dir.0.join("art/hero.png"), paint(200)).unwrap();
+    std::fs::write(dir.0.join("raw/hero.png"), paint(90)).unwrap();
+    let (ok, said) = c.tool("art_import", json!({ "file": "raw/hero.png", "name": "hero.png", "size": "8x8", "key": "none", "candidate": "hero", "say": "어두운" }));
+    assert!(ok, "{said:?}");
+    assert!(dir.0.join(".moru/candidates/hero/A.png").exists() && std::fs::read(dir.0.join("art/hero.png")).unwrap() == paint(200), "후보가 art/ 에 들어감");
+    assert!(grants() == before, "MCP 로 승인 기록이 바뀜");
+    c.close();
+}

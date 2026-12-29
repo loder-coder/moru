@@ -12,7 +12,7 @@ use crate::session::{Session, Setup};
 use crate::sim::{self, Trace};
 use crate::snap::Img;
 use crate::watch::{self, Qa};
-use crate::{art, help, ir, picture};
+use crate::{art, candidates, help, ir, ledger, picture, registry, review};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -35,6 +35,7 @@ moru 2D 게임을 켜 둔 채 보고 조작한다. game_start 로 켜고, game_s
 값이 왜 바뀌었는지는 game_events, 화면의 이상한 점은 game_inspect 에 묻는다. \
 한 판을 마치면 game_metrics 로 눈으로 놓친 것(보이지 않는 원소, 반응 없는 키, 바뀌었는데 그대로인 화면)을 찾는다. \
 소스를 고쳤으면 game_start 의 again 으로 같은 입력을 새 코드에서 다시 돌려 본다. \
+사람이 남긴 수정 요청과 주석은 notes 로 읽고, 고친 뒤 note_answer 로 답한다. \
 .moru 를 쓰기 전에는 guide 로 언어를 읽는다. 명세 승인은 사람만 하며 여기에는 그 도구가 없다.";
 
 /// 사람이 쓰는 자판. 화면의 글은 이 이름으로 적혀 있다 (ir::KEYS 의 순서)
@@ -182,6 +183,8 @@ const TOOLS: &[Tool] = &[
             ("what", Text(200), "foes[2], foes, hp, board, 맵과 타일 층(칸의 크기, 막힌 칸, 도는 칸의 지금 장(0부터)과 머무는 틱), 효과음과 음악의 이름(선언과 파형을 잰 것. 들은 것이 아니다), mixer(음량)", false),
             ("x", Int(0, 1919), "화면의 점 (그림의 좌표를 배율로 나눈 것)", false),
             ("y", Int(0, 1079), "화면의 점", false),
+            ("w", Int(1, 1920), "h 와 함께 주면 점이 아니라 상자: 그 안을 칠한 그리기 모두와 소스의 줄, 원소의 이름", false),
+            ("h", Int(1, 1080), "상자의 높이", false),
             GAME,
         ],
         run: Server::inspect,
@@ -243,8 +246,39 @@ const TOOLS: &[Tool] = &[
             ("source", Text(500), "어디서 왔는가", false),
             ("license", Text(200), "라이선스", false),
             ("replace", Flag, "이미 있는 그림을 바꾼다. 먼저 사용자에게 묻는다", false),
+            ("candidate", Text(NAME), "art/ 에 넣지 않고 이 이름의 후보로 둔다. 같은 크기로 2~4개를 두면 사람이 Studio 에서 게임에 넣은 모습까지 견주어 고른다", false),
+            ("say", Text(4_000), "후보일 때: 다른 것과 무엇이 다른가", false),
         ],
         run: Server::art_import,
+    },
+    Tool {
+        name: "candidate_add",
+        title: "소스 후보 두기",
+        about: "규칙이나 맵, 소리를 다르게 한 소스 파일을 후보로 둔다. src/ 는 바뀌지 않고, 사람이 같은 입력으로 돌린 결과를 견주어 고른다. 그림의 후보는 art_import 의 candidate 로 둔다",
+        reads: false,
+        args: &[
+            ("name", Text(NAME), "후보 묶음의 이름: jump-height", true),
+            ("of", Text(200), "바꿀 파일: src/level.moru", true),
+            ("text", Text(1_000_000), "그 파일을 바꿀 글 전부", true),
+            ("say", Text(4_000), "다른 것과 무엇이 다른가", false),
+        ],
+        run: Server::candidate_add,
+    },
+    Tool {
+        name: "notes",
+        title: "사람의 말",
+        about: "사람이 남긴 거절의 까닭, 수정 요청, 화면의 한 곳에 단 주석 가운데 아직 닫지 않은 것. 게임 화면에 단 것에는 그 순간(moment)이 있어 game_start 에 seed 와 save 와 input 을 그대로 주면 똑같이 열리고, drawn_by 는 상자 안을 그린 소스의 줄이다. keep 은 바꾸지 말라는 곳이다. 일을 시작하기 전에 먼저 읽는다",
+        reads: true,
+        args: &[("all", Flag, "사람이 닫은 것까지", false)],
+        run: Server::notes,
+    },
+    Tool {
+        name: "note_answer",
+        title: "주석에 답하기",
+        about: "주석 하나를 고친 뒤 무엇을 어떻게 고쳤는지 답한다. 답한 것(answered)이 되고, 닫는 것은 사람이 보고 한다",
+        reads: false,
+        args: &[("review", Int(1, 1_000_000), "답의 번호", true), ("note", Int(1, 1_000), "그 안의 주석 번호", true), ("say", Text(4_000), "무엇을 어떻게 고쳤는가. 고치지 못했으면 그 까닭", true)],
+        run: Server::note_answer,
     },
 ];
 
@@ -554,7 +588,63 @@ impl Server {
             (None, None) => None,
             _ => return Err("x 와 y 는 함께 준다".into()),
         };
+        match (at, a.tick("w"), a.tick("h")) {
+            (Some((x, y)), Some(w), Some(h)) => {
+                let s = self.game(a)?;
+                return text(&json!({ "tick": s.tick(), "box": [x, y, w, h], "painted_by_top_first": watch::region(s, [x, y, w as i64, h as i64])? }));
+            }
+            (_, None, None) => {}
+            _ => return Err("w 와 h 는 x, y 와 함께 준다".into()),
+        }
         text(&watch::inspect(self.game(a)?, a.text("what"), at)?)
+    }
+
+    fn notes(&mut self, a: &Args) -> Answer {
+        let f = Fence::new(&self.dir)?;
+        let mut out = vec![];
+        let lost = match project::open(&self.dir)? {
+            Ok(p) => review::lost(&p, &review::all(&f)?),
+            Err(_) => vec![],
+        };
+        for (k, r) in review::all(&f)? {
+            let mut r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    out.push(json!({ "review": k, "trouble": e }));
+                    continue;
+                }
+            };
+            r.notes.retain(|n| a.on("all") || n.state != review::State::Closed);
+            if r.notes.is_empty() {
+                continue;
+            }
+            let mut o = serde_json::to_value(&r).unwrap();
+            o["review"] = k.into();
+            for n in o["notes"].as_array_mut().unwrap() {
+                if let Some(l) = lost.iter().find(|l| l.review == k && n["n"] == l.n) {
+                    n["keep_broken"] = l.why.clone().into();
+                }
+            }
+            out.push(o);
+        }
+        text(&json!({ "open": out }))
+    }
+
+    fn note_answer(&mut self, a: &Args) -> Answer {
+        let (k, n) = (a.num("review", 0) as u32, a.num("note", 0) as u32);
+        review::reply(&Fence::new(&self.dir)?, k, n, a.text("say").unwrap())?;
+        text(&json!({ "answered": [k, n], "note": "사람이 보고 닫는다" }))
+    }
+
+    fn candidate_add(&mut self, a: &Args) -> Answer {
+        let of = a.text("of").unwrap();
+        if !of.starts_with("src/") {
+            return Err("소스만. 그림의 후보는 art_import 의 candidate 로 둔다".into());
+        }
+        let new = candidates::New { of, bytes: a.text("text").unwrap().as_bytes(), say: a.text("say").unwrap_or(""), by: Some(json!({ "agent": "mcp" })), origin: None };
+        let name = a.text("name").unwrap();
+        let letter = candidates::add(&self.dir, name, new)?;
+        text(&json!({ "candidate": format!("{name}/{letter}"), "note": "사람이 고르기 전에는 게임에 들어가지 않는다" }))
     }
 
     fn compare(&mut self, a: &Args) -> Answer {
@@ -590,6 +680,11 @@ impl Server {
         let mut o = v.json(&p.p);
         if let Some(e) = (level == Level::Full).then(|| v.save(&p).err()).flatten() {
             o["not_saved"] = e.into();
+        }
+        // 대장을 쓰는 프로젝트면 결과물도 검수해 적는다. 승인은 적지 않는다
+        if level == Level::Full && ledger::read(&Fence::new(&self.dir)?)?.is_some_and(|l| registry::begun(&l)) {
+            let (shelf, found) = registry::record(&p, Some(v.ok()), None)?;
+            o["artifacts_not_ready"] = registry::blocked(&p, &shelf, &found)?.into();
         }
         // 언제나 같은 글과 너무 긴 목록은 뺀다. 전부는 proof/verdict.json 에 있다
         o.as_object_mut().unwrap().remove("trusted");
@@ -629,6 +724,14 @@ impl Server {
         let from = file.rsplit(['/', '\\']).next().unwrap().to_string();
         let name = a.text("name").unwrap();
         let i = art::Import { name, from: &from, source: a.text("source"), license: a.text("license"), size, replace: a.on("replace") };
+        if let Some(set) = a.text("candidate") {
+            let (img, r, origin) = art::clean(&bytes, &o, &i)?;
+            let of = format!("art/{}.png", name.strip_suffix(".png").unwrap_or(name));
+            let new = candidates::New { of: &of, bytes: &picture::write(&img), say: a.text("say").unwrap_or(""), by: Some(json!({ "agent": "mcp" })), origin: Some(origin) };
+            let letter = candidates::add(&self.dir, set, new)?;
+            let o = json!({ "candidate": format!("{set}/{letter}"), "of": of, "size": [img.w, img.h], "colors": r.palette.len(), "fit": r.fit, "doubtful": r.fit < 0.85, "note": "사람이 고르기 전에는 게임에 들어가지 않는다" });
+            return Ok(vec![Out::Picture(picture::write(&grow(&img, (512 / img.w.max(img.h)).clamp(1, 16)))), Out::Text(o.to_string())]);
+        }
         let (img, r) = art::import(&f, &bytes, &o, &i)?;
         let o = json!({ "sprite": format!("{}.png", name.strip_suffix(".png").unwrap_or(name)), "size": [img.w, img.h], "colors": r.palette.len(), "cell": r.cell, "fit": r.fit, "doubtful": r.fit < 0.85 });
         Ok(vec![Out::Picture(picture::write(&grow(&img, (512 / img.w.max(img.h)).clamp(1, 16)))), Out::Text(o.to_string())])

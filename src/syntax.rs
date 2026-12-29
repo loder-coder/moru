@@ -409,6 +409,22 @@ pub struct Parser {
     i: usize,
     /// src 가 애니메이션에 쓰는 것들
     pub uses: Uses,
+    /// 선언마다의 토큰: 첫 낱말, 이름, 처음, 끝 (결과물 대장이 쓴다)
+    spans: Vec<(&'static str, String, usize, usize)>,
+}
+
+/// 선언 하나. 결과물 대장이 해시와 의존을 셈하는 데 쓴다 (registry.rs)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    /// map, system, const ... state 와 save 는 값마다, palette 는 전체와 글자마다(color) 하나씩 나온다
+    pub word: &'static str,
+    pub name: String,
+    /// 정규 문장. 주석과 띄어쓰기가 사라진다
+    pub text: String,
+    /// 쓰는 이름들. 점 뒤의 이름과 `x:` 꼴의 칸 이름은 뺀다. 그림 파일은 `"hero.png"`, 스프라이트의 글자는 `color A`
+    pub refs: std::collections::BTreeSet<String>,
+    pub from: Loc,
+    pub to: u32,
 }
 
 type P<T> = Result<T, Diag>;
@@ -425,7 +441,7 @@ const DRAW: [&str; 9] = ["tiles", "background", "rect", "circle", "line", "image
 
 impl Parser {
     pub fn new(t: Vec<(Tok, Loc)>) -> Parser {
-        Parser { t, i: 0, uses: Uses::default() }
+        Parser { t, i: 0, uses: Uses::default(), spans: vec![] }
     }
     fn peek(&self) -> &Tok {
         &self.t[self.i].0
@@ -1098,8 +1114,11 @@ impl Parser {
     }
     /// 보고서와 명세 잠금에 쓰는 정규 문장. 주석과 줄바꿈은 무시하고 띄어쓰기를 고르게 한다.
     fn canon(&self, from: usize) -> String {
+        self.canon_of(from, self.i)
+    }
+    fn canon_of(&self, from: usize, to: usize) -> String {
         const STEPS: [&str; 7] = ["seed", "press", "hold", "wait", "mouse", "restart", "expect"];
-        let mut p = Parser::new(self.t[from..self.i].to_vec());
+        let mut p = Parser::new(self.t[from..to].to_vec());
         p.t.push((Tok::Eof, self.loc()));
         let story = matches!(p.peek(), Tok::Id(w) if w == "scenario");
         let (mut s, mut last) = (String::new(), Tok::Eof);
@@ -1137,8 +1156,43 @@ impl Parser {
             }
             self.next();
             v.push((self.item(&word, loc, from)?, loc));
+            if let Some(w) = RESERVED.iter().chain(&LATER).find(|w| **w == word).filter(|w| !matches!(**w, "state" | "save")) {
+                let name = match &self.t[from + 1].0 {
+                    Tok::Id(n) if !matches!(*w, "game" | "start" | "draw" | "tick" | "palette" | "mixer") => n.clone(),
+                    _ => word,
+                };
+                self.spans.push((w, name, from, self.i));
+            }
         }
         Ok(v)
+    }
+
+    /// file 로 읽은 것의 조각들
+    pub fn pieces(&self) -> Vec<Piece> {
+        let one = |(word, name, from, to): &(&'static str, String, usize, usize)| {
+            let t = &self.t[*from..*to];
+            let mut refs = std::collections::BTreeSet::new();
+            for (i, (tok, _)) in t.iter().enumerate() {
+                let is = |j: Option<usize>, p: &str| matches!(j.and_then(|j| t.get(j)), Some((Tok::P(x), _)) if *x == p);
+                match tok {
+                    Tok::Id(w) if !is(i.checked_sub(1), ".") && !is(Some(i + 1), ":") => drop(refs.insert(w.clone())),
+                    Tok::Str(s) if matches!(*word, "sprite" | "anim") && s.ends_with(".png") => drop(refs.insert(format!("\"{s}\""))),
+                    Tok::Str(s) if *word == "sprite" => refs.extend(s.chars().filter(|c| *c != '.').map(|c| format!("color {c}"))),
+                    _ => {}
+                }
+            }
+            match *word {
+                // 색 하나는 팔레트의 것이다
+                "color" => drop(refs.insert("palette".into())),
+                "palette" => refs.clear(),
+                // 화면의 크기는 이름을 부르지 않고 쓴다
+                "draw" => drop(refs.insert("game".into())),
+                _ => {}
+            }
+            refs.remove(name);
+            Piece { word, name: name.clone(), text: self.canon_of(*from, *to), refs, from: t[0].1, to: t[t.len() - 1].1.line }
+        };
+        self.spans.iter().map(one).collect()
     }
 
     fn item(&mut self, word: &str, loc: Loc, from: usize) -> P<Item> {
@@ -1175,9 +1229,13 @@ impl Parser {
                 self.want("{")?;
                 let mut fs = vec![];
                 while !self.eat("}") {
+                    let at = self.i;
                     let p = self.param()?;
                     self.want("=")?;
                     fs.push((p, self.expr()?));
+                    if let Tok::Id(n) = &self.t[at].0 {
+                        self.spans.push((if word == "save" { "save" } else { "state" }, n.clone(), at, self.i));
+                    }
                 }
                 Item::State(fs, word == "save")
             }
@@ -1221,6 +1279,7 @@ impl Parser {
                         Tok::Color(s) => v.push((c, s, l)),
                         _ => return self.fail("색"),
                     }
+                    self.spans.push(("color", format!("color {c}"), self.i - 3, self.i));
                     self.eat(",");
                 }
                 Item::Palette(v)

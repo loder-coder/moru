@@ -1,6 +1,6 @@
 # Studio의 구조
 
-사람이 게임을 열어, 돌려 보고, 기계의 검수 결과를 보는 데스크톱 창이다. 코드는 [`studio/`](../studio)에 있고, 이 문서는 **지금 있는 것**(단위 5)을 적는다. 앞으로의 화면은 [화면 설계](DESKTOP_UX_SPECIFICATION.md)에 있다.
+사람이 게임을 열어, 돌려 보고, 기계의 검수 결과를 보는 데스크톱 창이다. 코드는 [`studio/`](../studio)에 있고, 이 문서는 **지금 있는 것**(단위 5와 6)을 적는다. 앞으로의 화면은 [화면 설계](DESKTOP_UX_SPECIFICATION.md)에 있다.
 
 ## 지금 되는 것과 안 되는 것
 
@@ -14,14 +14,20 @@
 | 저장되는 값(`saved`) 읽고 쓰기 | 구현. 시험함 |
 | 소리와 게임패드 | `moru run`과 같은 코드를 부른다. **Studio에서 사람이 확인하지 않았다** |
 | 대화 칸 | 글을 받아 창에 보이기만 한다. **AI는 이어져 있지 않다** |
-| 승인하기, 소스 고치기, 새 프로젝트 만들기, 배포판 만들기, 되감기 단추, 화면 저장 | 없음. 터미널의 `moru`로 한다 |
+| 명세의 승인, 거절, 수정 요청 | 구현. 시험함 ([ADR 0032](ADR/0032-approval-through-a-native-window.md)) |
+| [결과물 대장](ARTIFACT_REGISTRY.md): 목록, 종류와 이름으로 찾기, 판, 의존, 옛 판과 견주기, 하나씩 승인·거절·수정 요청, 전체 검수 | 구현. 시험함 |
+| [후보 견주기](VISUAL_APPROVAL.md#a--b): 그림과 게임에 넣은 모습을 나란히, 고르기 | 구현. 시험함 |
+| [멈추고 살펴보기](VISUAL_APPROVAL.md): 지나온 틱으로 가기, 상자, 소스의 줄, 주석, 새 코드로 같은 순간 다시 보기 | 구현. 시험함 |
+| 애니메이션 한 장씩 보기, 겹쳐 보기, 이음매, 장마다 주석 | 구현. 시험함 |
+| 소리 들어 보기 | 구현. 소리를 내지 않고 시험함. **사람이 확인하지 않았다** |
+| 소스 고치기, 새 프로젝트 만들기, 배포판 만들기, 화면 저장 | 없음. 되는 것은 터미널의 `moru`로 한다 |
 | Windows 밖 | 짓거나 돌려 보지 않았다 |
 
 ## 층
 
 ```
  studio/ui/            웹 화면: 상태를 받아 그리고, 화면을 청하고, 입력을 보낸다
-    │ 명령 일곱           ▲ 알림 하나 (state)
+    │ 명령               ▲ 알림 하나 (state)
     ▼                    │
  studio/src/main.rs    창과 명령을 잇기만 한다 (Tauri)
     ▼
@@ -30,11 +36,17 @@
     folder    프로젝트 하나: 울타리를 지나 읽고 검수한다           ← Project Manager
     player    게임 하나를 제 박자로 돌리는 줄기                    ← Session Controller
     preview   가장 새 화면 한 장                                  ← Preview Transport
+    book      결과물 대장, 답, 후보를 화면에 보일 꼴로. 저마다 이름표(해시)를 단다
+    looking   멈춘 순간, 상자, 주석
+    hearing   소리 하나를 들려준다
+    answers   화면이 청하는 길 둘: approval(창 띄우기)과 review(나머지)
+    consent   승인할 것을 사람에게 보이는 글과 그림으로
+    confirm   Windows의 확인 창
     ▼
- moru 라이브러리        Session, verify, Fence, 소리, 저장 (단위 1~4 그대로)
+ moru 라이브러리        Session, verify, Fence, 소리, 저장, 대장과 승인 (registry, approval, review, candidates)
 ```
 
-엔진은 Studio를 모른다. 별도 크레이트이고 Node가 필요 없다([ADR 0029](ADR/0029-studio-beside-the-engine.md)). 엔진에서 고친 것은 `play.rs`에 숨어 있던 저장 파일과 게임패드를 함께 쓰도록 공개한 것뿐이고, 언어, 검증기, 가상 기계, 렌더러는 한 줄도 바뀌지 않았다.
+엔진은 Studio를 모른다. 별도 크레이트이고 Node가 필요 없다([ADR 0029](ADR/0029-studio-beside-the-engine.md)). 단위 5에서 엔진을 고친 것은 `play.rs`에 숨어 있던 저장 파일과 게임패드를 함께 쓰도록 공개한 것뿐이고, 언어, 검증기, 가상 기계, 렌더러는 한 줄도 바뀌지 않았다.
 
 ## 상태는 하나다
 
@@ -45,6 +57,10 @@
 | 실행 | 지금 돌고 있는가, 왜 멈췄는가 | 잘 돈다고 "검수 통과"라고 하지 않는다 |
 | 기계의 검수 | 증명과 시나리오의 수. `moru check --fast`와 같다 | 목표 찾기와 퍼징은 하지 않았으므로 최종 판정이 아니라고 적는다 |
 | 사람의 승인 | 명세가 승인된 것과 같은가 (`spec.lock`) | 기계가 통과했다고 승인된 것으로 보이지 않는다 |
+
+결과물마다도 같다. 목록과 상세가 "검수 통과 · 승인 필요"처럼 둘을 따로 말한다. 색은 거들 뿐이고 늘 말이 있다.
+
+대장은 게임의 검수와 따로 셈한다. 파일이 바뀌면 바뀐 것과 거기에 기대는 것만 다시 셈하고, 승인 하나에 증명을 다시 하지 않는다.
 
 규칙이 깨지면 게임은 그 틱에서 멈추고 까닭을 보인다. 엔진 안에서 문제가 생겨도 게임의 줄기만 끝나고 창은 남는다.
 
@@ -129,7 +145,7 @@ Windows의 한글 입력기는 조합 중에 Enter를 한 번 누르면 글자�
 
 ## 안전
 
-[보안 모델](SECURITY_MODEL.md#studio)에 있다. 줄이면: 화면은 청하기만 하고, 경로도 승인도 넘기지 못한다([ADR 0031](ADR/0031-the-page-only-asks.md)).
+[보안 모델](SECURITY_MODEL.md#studio)에 있다. 줄이면: 화면은 청하기만 하고, 경로도 승인도 넘기지 못한다([ADR 0031](ADR/0031-the-page-only-asks.md), [0032](ADR/0032-approval-through-a-native-window.md)).
 
 ## 짓고, 시험하고, 재기
 
@@ -141,7 +157,7 @@ cargo build --release                      # target/release/moru-studio.exe
 target\release\moru-studio 내게임           # 폴더를 주면 바로 연다
 
 cargo test --release                       # 창 없는 시험
-node tests/window.mjs                      # 진짜 창을 띄워 처음부터 끝까지 (Node 22 이상, 10초쯤)
+node tests/window.mjs                      # 진짜 창을 띄워 처음부터 끝까지 (Node 22 이상, 1분쯤)
 cargo bench --bench preview                # 화면을 보내는 방법 견주기 (5분쯤)
 node benches/long.mjs 35                   # 35분 돌리며 1분마다 적기
 ```

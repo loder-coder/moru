@@ -3,6 +3,7 @@
 use crate::code::{compile, Code};
 use crate::fence;
 use crate::project::{self, Level, Project, Verdict};
+use crate::{ledger, registry};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"MORUGAME";
@@ -32,7 +33,17 @@ pub fn pack(mut exe: Vec<u8>, code: &Code) -> Vec<u8> {
     exe
 }
 
-/// 전부 검수하고, 통과했고 사람이 승인한 명세일 때만 만든다.
+/// 검수를 통과한 뒤에도 결과물 때문에 막히는 까닭들. 대장을 쓰지 않는 프로젝트는 전과 똑같다
+fn gate(p: &Project) -> Result<Vec<String>, String> {
+    let book = ledger::read(&fence::Fence::new(&p.dir)?)?;
+    if !book.is_some_and(|l| registry::begun(&l)) {
+        return Ok(vec![]);
+    }
+    let (shelf, found) = registry::record(p, Some(true), None)?;
+    registry::blocked(p, &shelf, &found)
+}
+
+/// 전부 검수하고, 통과했고 사람이 승인한 명세일 때만 만든다. 결과물 대장을 쓰면 결과물도 모두 준비되어야 한다.
 /// `runner` 는 게임을 붙일 실행기(moru.exe)다.
 pub fn build(p: &Project, runner: &Path, to: &Path) -> Result<Verdict, (Verdict, String)> {
     let v = project::verify(p, Level::Full);
@@ -45,6 +56,12 @@ pub fn build(p: &Project, runner: &Path, to: &Path) -> Result<Verdict, (Verdict,
     if v.locked != "승인됨" {
         let m = format!("명세가 {} 상태입니다. 사람이 `moru contract` 로 확인하고 `moru accept` 를 실행해야 합니다.", v.locked);
         return Err((v, m));
+    }
+    // 결과물 대장을 쓰는 프로젝트면 결과물마다 본다
+    match gate(p) {
+        Ok(v) if v.is_empty() => {}
+        Ok(why) => return Err((v, format!("결과물 {}가지가 아직 준비되지 않아 배포판을 만들지 않습니다:\n  {}", why.len(), why.join("\n  ")))),
+        Err(e) => return Err((v, e)),
     }
     let made = std::fs::read(runner).and_then(|exe| fence::replace(to, &pack(exe, &compile(&p.p, false))));
     match made {
