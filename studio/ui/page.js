@@ -36,8 +36,8 @@ export function answered(answer) {
   told(old ? null : answer)
 }
 function told(answer) {
-  const at = [...document.querySelectorAll('.cover')].find(a => !a.hidden)?.id
-  for (const id of ['ask', 'item', 'pair', 'side']) put(`${id}-answer`, (at ?? 'side') === id ? answer?.said ?? '' : '', answer && (answer.good ? 'good' : 'bad'))
+  const at = answer?.work ? 'talk' : [...document.querySelectorAll('.cover')].find(a => !a.hidden)?.id
+  for (const id of ['ask', 'item', 'pair', 'side', ...(answer?.work ? ['talk'] : [])]) put(`${id}-answer`, (at ?? 'side') === id ? answer?.said ?? '' : '', answer && (answer.good ? 'good' : 'bad'))
 }
 
 /** 답할 때의 이름표와 실패한 까닭. 됐는지는 돌아온 값이 아니라 상태로 안다 */

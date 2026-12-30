@@ -166,13 +166,29 @@ fn json(r: &Review) -> Vec<u8> {
     (serde_json::to_string_pretty(r).unwrap() + "\n").into_bytes()
 }
 
+/// AI 가 답할 수 있는 칸을 비운 것. 나머지는 사람만 적는다
+pub fn bare(r: &Review) -> Vec<u8> {
+    let mut r = r.clone();
+    for n in &mut r.notes {
+        n.reply = None;
+        if n.state == State::Answered {
+            n.state = State::Open;
+        }
+    }
+    json(&r)
+}
+
 /// 새로 적고 번호를 돌려준다. 있는 것은 덮지 않는다
 pub fn add(f: &Fence, r: &Review) -> Result<u32, String> {
     let mut k = all(f)?.last().map_or(1, |x| x.0 + 1);
-    while !f.create(&format!("{FOLDER}/{k}.json"), &json(r))? {
+    loop {
+        let path = format!("{FOLDER}/{k}.json");
+        ledger::by_person(f, &path, &bare(r));
+        if f.create(&path, &json(r))? {
+            return Ok(k);
+        }
         k += 1;
     }
-    Ok(k)
 }
 
 /// 거절이나 수정 요청 한 줄. 까닭이 없으면 다음에 무엇을 고칠지 알 수 없으므로 꼭 받는다
@@ -185,12 +201,16 @@ pub fn plain(of: &str, version: Option<u64>, hash: &str, answer: Answer, say: &s
 }
 
 /// 번호 하나를 고쳐 쓴다
-fn change<T>(f: &Fence, k: u32, n: u32, how: impl FnOnce(&mut Note) -> Result<T, String>) -> Result<T, String> {
+fn change<T>(f: &Fence, k: u32, n: u32, person: bool, how: impl FnOnce(&mut Note) -> Result<T, String>) -> Result<T, String> {
     ledger::alone(f, || {
         let mut r = one(f, k)?;
         let note = r.notes.iter_mut().find(|x| x.n == n).ok_or(format!("{FOLDER}/{k}.json 에 {n}번이 없음"))?;
         let out = how(note)?;
-        f.write(&format!("{FOLDER}/{k}.json"), &json(&r))?;
+        let path = format!("{FOLDER}/{k}.json");
+        if person {
+            ledger::by_person(f, &path, &bare(&r));
+        }
+        f.write(&path, &json(&r))?;
         Ok(out)
     })
 }
@@ -201,7 +221,7 @@ pub fn reply(f: &Fence, k: u32, n: u32, say: &str) -> Result<(), String> {
     if say.is_empty() {
         return Err("무엇을 어떻게 고쳤는지 적는다".into());
     }
-    change(f, k, n, |note| {
+    change(f, k, n, false, |note| {
         if note.state == State::Closed {
             return Err("사람이 이미 닫은 주석".into());
         }
@@ -230,7 +250,7 @@ impl Close {
     }
     /// 사람이 좋다고 한 뒤에 부른다. 보인 것과 다르면 닫지 않는다
     pub fn accept(&self) -> Result<(), String> {
-        change(&Fence::new(&self.dir)?, self.review, self.note.n, |now| {
+        change(&Fence::new(&self.dir)?, self.review, self.note.n, true, |now| {
             if *now != self.note {
                 return Err("확인하는 동안 이 주석이 바뀜. 닫지 않음".into());
             }

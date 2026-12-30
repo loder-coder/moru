@@ -13,6 +13,8 @@ pub fn create(dir: &Path) -> Result<bool, String> {
         ("AGENTS.md", include_str!("../template/AGENTS.md")),
         ("CLAUDE.md", include_str!("../template/CLAUDE.md")),
         (".gitignore", include_str!("../template/gitignore")),
+        (".moru/agents/example-sprite/agent.json", include_str!("../template/.moru/agents/example-sprite/agent.json")),
+        (".moru/agents/example-sprite/prompt.md", include_str!("../template/.moru/agents/example-sprite/prompt.md")),
         (".mcp.json", include_str!("../template/mcp.json")),
         (".claude/settings.json", include_str!("../template/.claude/settings.json")),
         (".claude/skills/moru/SKILL.md", include_str!("../skill/SKILL.md")),

@@ -129,6 +129,18 @@ textarea::placeholder { color: #85827b }
 #play:enabled, .main:enabled { background: var(--ember); border-color: var(--ember); color: #1d1206; font-weight: 600 }
 
 #talk { grid-area: talk; padding: 8px 14px 10px; border-top: 1px solid var(--edge) }
-#said { max-height: 16vh; overflow: auto; user-select: text }
+#said { max-height: 26vh; overflow: auto; user-select: text }
 #said li { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 0 }
 #talk p { font-size: 12px; color: var(--soft) }
+#talk p.good { color: var(--good) } #talk p.bad { color: var(--bad) }
+#talk .task { padding: 6px 0; border-bottom: 1px solid var(--edge) }
+#talk .task > p:first-child, .live-news p:not([class]) { font-size: inherit; color: var(--text) }
+#talk .task p, .record li { overflow-wrap: anywhere; white-space: pre-wrap }
+#talk .task .row { margin-top: 4px }
+#talk .task button { font-size: 12px; padding: 1px 10px }
+#talk .task button.link { padding: 0; margin-right: 8px }
+#talk .row { margin-bottom: 6px; font-size: 12px }
+#hand-writes { width: 220px }
+.record { margin-top: 4px; padding: 6px 10px; background: var(--stage); border-radius: 6px }
+.record pre { font: 12px/1.5 Consolas, "Malgun Gothic", monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto }
+.live { color: var(--ember) }

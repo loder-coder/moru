@@ -3,6 +3,7 @@
 //! 셈은 모두 여기서 한다. 웹 화면은 받은 것을 그리기만 하고, 확인 창은 웹 화면을 거치지 않고 이 글을 바로 보인다.
 //! 그래서 웹 화면이 거짓을 그려도 사람은 확인 창에서 진짜를 본다.
 
+use crate::crew::Plan;
 use moru::approval::{self, Proposal};
 use moru::candidates::Pick;
 use moru::fence::Fence;
@@ -43,6 +44,8 @@ pub enum Subject {
         of: String,
         hash: String,
     },
+    /// 작업 하나를 AI 에게 맡긴다. 승인이 아니라 파일을 쓸 힘을 주는 것이라 같은 창에서 묻는다
+    Work(Box<Plan>),
 }
 
 /// 거절이나 수정 요청이 무엇에 대한 것인가
@@ -62,6 +65,7 @@ impl Subject {
             Subject::Pick(p) => p.id.clone(),
             Subject::Close(c, _) => c.id(),
             Subject::Set { hash, .. } => hash.clone(),
+            Subject::Work(p) => p.id(),
         }
     }
 
@@ -71,6 +75,7 @@ impl Subject {
             Subject::Spec(a) => a.why.first().cloned(),
             Subject::Thing(a, _) => a.why.first().cloned(),
             Subject::Pick(p) => p.why.first().cloned(),
+            Subject::Work(p) => p.why.first().cloned(),
             Subject::Close(..) => None,
             Subject::Set { .. } => Some("후보는 하나씩 고릅니다".into()),
         }
@@ -82,7 +87,7 @@ impl Subject {
             Subject::Thing(a, _) => Target { of: a.name.clone(), version: Some(a.version), hash: a.thing.hash.clone(), candidate: None },
             Subject::Pick(p) => Target { of: p.set.of.clone(), version: None, hash: p.choice().hash.clone(), candidate: Some(format!("{}/{}", p.name, p.letter)) },
             Subject::Set { name, of, hash } => Target { of: of.clone(), version: None, hash: hash.clone(), candidate: Some(name.clone()) },
-            Subject::Close(..) => return None,
+            Subject::Close(..) | Subject::Work(_) => return None,
         })
     }
 
@@ -93,6 +98,7 @@ impl Subject {
             Subject::Thing(a, text) => thing(a, text, heard),
             Subject::Pick(p) => pick(p),
             Subject::Close(c, lost) => close(c, lost.as_deref()),
+            Subject::Work(p) => p.letter(),
             Subject::Set { .. } => Letter { head: String::new(), body: String::new(), agree: String::new(), yes: "", pictures: vec![] },
         }
     }
@@ -105,6 +111,7 @@ impl Subject {
             Subject::Pick(p) => p.accept(via).map(|n| n.unwrap_or(format!("{} 을(를) 넣고 승인했습니다: {}/{}", p.set.of, p.name, p.letter))),
             Subject::Close(c, _) => c.accept().map(|_| format!("닫았습니다: {}번 답의 {}번", c.review, c.note.n)),
             Subject::Set { .. } => Err("후보는 하나씩 고릅니다".into()),
+            Subject::Work(_) => Err("맡기는 것은 승인이 아닙니다".into()),
         }
     }
 }
@@ -114,7 +121,7 @@ fn kind(k: &str) -> &'static str {
 }
 
 /// 한 줄로 만든 이름. 창의 제목 줄에 넣는다
-fn line(s: &str) -> String {
+pub fn line(s: &str) -> String {
     plain(s).replace('\n', " ")
 }
 
@@ -263,7 +270,7 @@ pub fn plain(s: &str) -> String {
 }
 
 /// 여러 줄인 글은 들여 써서, 프로젝트의 글이 창의 말처럼 보이지 않게 한다
-fn inset(s: &str) -> String {
+pub fn inset(s: &str) -> String {
     plain(s).replace('\n', "\n        ")
 }
 

@@ -1,0 +1,12 @@
+{
+  "id": "example-sprite",
+  "role": "작은 스프라이트 하나를 소스에 글자로 찍는다",
+  "needs": [],
+  "context": ["@task", "@needs", "@failure"],
+  "makes": [{ "kind": "sprite", "at": "src/art-*.moru" }],
+  "tools": ["files", "moru:guide", "moru:explain", "moru:check"],
+  "writes": ["src/art-*.moru"],
+  "done": [{ "check": "check" }, { "check": "art_clean" }],
+  "approve": [{ "kind": "sprite", "when": "first" }],
+  "fail": { "tries": 3, "minutes": 15, "cost_usd": 0, "then": "ask" }
+}

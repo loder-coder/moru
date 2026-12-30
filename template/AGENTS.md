@@ -9,9 +9,12 @@
 | `art/` | PNG 그림 (없어도 됨) | 사람이나 AI가 넣는다 |
 | `proof/` | 판정, 보고서, 목표 도달 기록 | `moru check` 가 만든다 |
 | `spec.lock` | 사람이 승인한 명세 | `moru accept` 나 Studio (사람만) |
-| `.moru/` | 결과물의 검수와 승인, 사람이 남긴 말, 후보 | moru 가 적는다. 손으로 고치지 않는다 |
+| `.moru/` | 결과물의 검수와 승인, 사람이 남긴 말, 후보, 맡긴 작업 | moru 가 적는다. AI 는 손으로 고치지 않는다 |
+| `.moru/agents/` | 맡을 이의 정의: 할 수 있는 일과 쓸 수 있는 자리 | 사람이 정한다. AI 는 고치지 않는다 |
 
 `proof/*.trace` 와 `spec.lock` 과 `.moru/` 는 저장소에 함께 커밋한다. 승인된 명세가 언제 무엇이 바뀌었는지가 거기 남는다.
+
+`moru work` 로 맡은 작업이면 받은 글에 적힌 자리만 고치고 거기 적힌 꼴로 보고한다. 끝난 뒤에 moru 가 파일을 견주고 다시 검수한다. `moru work` 와 `moru tasks --undo` 는 사람이 부른다.
 
 게임을 켜 둔 채 보고 조작하는 도구는 `.mcp.json` 의 `moru` 서버에 있다(`game_start`, `game_step`, `game_shot` ..). 연결되지 않았으면 `moru sim` 과 `moru shot` 을 쓴다.
 

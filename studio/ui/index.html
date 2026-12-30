@@ -118,6 +118,7 @@
       <div><dt>기계의 검수</dt><dd id="check"></dd></div>
       <div><dt>사람의 승인</dt><dd><b id="verdict"></b> <span id="approval"></span> <span id="lately"></span> <button id="look">살펴보기</button></dd></div>
       <div><dt>결과물</dt><dd id="book"></dd></div>
+      <div><dt>AI 작업</dt><dd><span id="crew"></span><button id="crew-stop" hidden>멈추기</button></dd></div>
     </dl>
     <div id="buttons">
       <button id="play">실행</button>
@@ -127,10 +128,17 @@
     </div>
   </section>
 
-  <section id="talk" aria-label="대화">
+  <section id="talk" aria-label="AI 작업">
     <ol id="said"></ol>
-    <textarea id="say" rows="2" placeholder="만들고 싶은 게임을 설명하세요." aria-label="만들고 싶은 게임을 설명하세요"></textarea>
-    <p>Enter 로 적고 Shift+Enter 로 줄을 바꿉니다. AI 는 아직 이어져 있지 않아서, 적은 말은 이 창에만 있다가 창을 닫으면 사라집니다.</p>
+    <p id="talk-answer" role="status"></p>
+    <div id="hand" class="row" hidden>
+      <label>맡을 에이전트 <select id="hand-agent"></select></label>
+      <label>쓸 수 있는 곳 <input id="hand-writes" placeholder="비우면 정의가 허락하는 모든 곳"></label>
+      <span id="hand-role" class="soft"></span>
+    </div>
+    <div id="reply" class="row" hidden><b id="reply-to"></b><button id="reply-no">그만두기</button></div>
+    <textarea id="say" rows="2"></textarea>
+    <p id="talk-how"></p>
   </section>
 </body>
 </html>

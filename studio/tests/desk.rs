@@ -8,6 +8,7 @@ use moru::project;
 use moru::review::Answer;
 use moru::session::{Session, Setup};
 use moru::vm::Input;
+use moru::work::fake::Fake;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,7 +75,7 @@ impl Place {
     }
     fn desk(&self) -> Desk {
         let states = self.states.clone();
-        Desk::new(false, move |s| states.lock().unwrap().push(s))
+        Desk::new(false, Arc::new(Fake::of(vec![])), move |_, s| states.lock().unwrap().push(s))
     }
     /// 프로젝트를 열고 첫 검수가 끝나기를 기다린다
     fn opened(&self) -> Desk {
@@ -195,7 +196,11 @@ fn a_game_runs_stops_and_runs_again_many_times() {
         assert!(begun.elapsed() < Duration::from_secs(1));
         match round % 3 {
             // 멈추고 다시, 멈추지 않고 다시, 두 번 멈추고 다시
-            0 => assert!(d.stop().unwrap().tick() >= 7),
+            0 => {
+                let end = d.stop().unwrap().tick();
+                // 앞 판의 장이 하나 섞였으면 새 판은 7번이 아니라 6번 틱까지 보인 것이다
+                assert!(end >= *ticks.last().unwrap(), "{round}: 본 것 {ticks:?}, 멈춘 틱 {end}");
+            }
             1 => {}
             _ => {
                 d.stop();
@@ -351,6 +356,8 @@ fn another_project_replaces_the_running_one() {
     let s = until(&d, "검수", |s| !s["check"].is_null());
     assert_eq!((&s["project"]["name"], &s["project"]["files"], &s["run"]["is"]), (&json!("other"), &json!(["src/a.moru"]), &json!("off")), "{s}");
     assert_eq!(frame(&d, 0).unwrap().0[2..], [32, 32]);
+    // 작업의 목록은 검수 바로 뒤에 따로 온다. 다 온 다음부터 조용해야 한다
+    until(&d, "작업의 목록", |s| s["crew"]["agents"].is_array());
     // 앞의 프로젝트가 바뀌어도 여기에는 아무 일도 없다
     p.states.lock().unwrap().clear();
     fs::write(p.at("src/game.moru"), "망가짐").unwrap();
@@ -364,10 +371,12 @@ fn only_the_save_file_is_written() {
     let before = all(&p.top);
     let d = p.opened();
     d.run();
-    // 누른 다음의 장을 기다린다. 먼저 세어 두면 컴퓨터가 바쁠 때 누르기도 전에 그만큼 지나 있을 수 있다
     d.press(1, A, (0, 0));
-    let ([n, ..], _) = frame(&d, 0).unwrap();
-    frame(&d, n + 2).unwrap();
+    // 누른 것은 다음 틱에 들어간다. 기다리면 번호와 상관없이 바로 다음 장이 오므로, 장의 수가 아니라 틱으로 센다
+    let mut seen = [0; 4];
+    while seen[1] < 2 {
+        seen = frame(&d, seen[0]).unwrap().0;
+    }
     d.stop();
     let saved = p.at("proof/play.save.json");
     assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&saved).unwrap()).unwrap(), json!({ "best": 1 }));
@@ -478,7 +487,9 @@ fn approval_is_shown_and_only_the_native_window_can_give_it() {
     // 보고, 듣고, 견주고, 검수하고, 거절하고, 주석을 다는 것. 이 명령들이 아무것도 승인하지 못한다는 것은 tests/artifacts.rs 가 돌려 본다
     let review = ["refuse", "begin", "inspect", "artifact", "before", "picture", "compare", "hear", "hush", "still", "goto", "visit", "point", "note"];
     assert_eq!(may("review.json"), json!(review.map(|c| format!("review:allow-{c}"))));
-    assert_eq!(fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap().count(), 3);
+    // 작업을 적고, 덧붙여 말하고, 멈추고, 보는 것. 맡기는 것은 approval 의 ask 하나로만 된다 (tests/crew.rs)
+    assert_eq!(may("work.json"), json!(["work:allow-create", "work:allow-tell", "work:allow-cancel", "work:allow-log", "work:allow-look"]));
+    assert_eq!(fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap().count(), 4);
     // 승인을 적는 곳은 하나이고, 묻는 것이 언제나 그보다 먼저다. 진짜 창에 잇는 곳도 하나다
     let (mut writes, mut asks) = (vec![], vec![]);
     for file in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
@@ -497,6 +508,11 @@ fn approval_is_shown_and_only_the_native_window_can_give_it() {
     assert!(writes.iter().all(|w| w.1), "{writes:?}");
     writes.retain(|w| w.0 != "consent.rs");
     assert_eq!((writes, asks), (vec![("desk.rs".to_string(), true)], vec![("answers.rs".to_string(), true)]));
+    // 작업을 시작하는 곳도 하나이고, 묻는 것이 먼저다
+    let desk = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/desk.rs")).unwrap();
+    assert_eq!((desk.matches("self.hire(").count(), desk.matches("Job::start(").count()), (1, 1));
+    let at = desk.find("self.hire(").unwrap();
+    assert!(desk[..at].rfind("confirm(&subject.letter(").is_some_and(|c| c > desk[..at].rfind("pub fn ").unwrap()));
 }
 
 #[test]

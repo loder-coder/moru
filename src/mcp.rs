@@ -12,6 +12,7 @@ use crate::session::{Session, Setup};
 use crate::sim::{self, Trace};
 use crate::snap::Img;
 use crate::watch::{self, Qa};
+use crate::work::scope::Pattern;
 use crate::{art, candidates, help, ir, ledger, picture, registry, review};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -57,6 +58,7 @@ pub struct Server {
     made: usize,
     /// 묶음 요청은 2025-03-26 판에만 있다. 그 판으로 인사했는가
     batches: bool,
+    limits: Option<Limits>,
 }
 
 /// 인자의 종류와 받아들이는 범위. 스키마와 검사가 모두 여기서 나온다
@@ -394,9 +396,59 @@ fn trace(seed: i64, s: &str, have: u32) -> Result<Trace, String> {
     }
 }
 
+/// 도구의 이름들
+pub fn names() -> impl Iterator<Item = &'static str> {
+    TOOLS.iter().map(|t| t.name)
+}
+
+/// 작업을 맡은 AI 에게 줄 때의 울타리. 이 도구들만 보이고 불리며, 이 자리에만 쓴다
+#[derive(Clone, Debug, Default)]
+pub struct Limits {
+    pub only: Vec<String>,
+    pub writes: Vec<Pattern>,
+}
+
+impl Limits {
+    /// 이 폴더를 이 울타리로 열라는 인자. `worker` 가 도로 읽는다
+    pub fn args(&self, dir: String) -> Vec<String> {
+        let mut a = vec!["mcp".to_string(), dir, "--only".into(), self.only.join(",")];
+        a.extend(self.writes.iter().flat_map(|w| ["--writes".to_string(), w.text().into()]));
+        a
+    }
+}
+
+/// `args` 로 만든 인자 (첫 `mcp` 는 빼고). 명령줄을 따로 읽지 않는 Studio 가 일하는 AI 의 서버로 켜질 때 쓴다. 울타리가 없으면 켜지 않는다
+pub fn worker(args: &[String]) -> Result<(PathBuf, Limits), String> {
+    let [dir, more @ ..] = args else { return Err("폴더가 없음".into()) };
+    let mut l = Limits::default();
+    for p in more.chunks(2) {
+        match p {
+            [k, v] if k == "--only" => l.only = v.split(',').map(String::from).collect(),
+            [k, v] if k == "--writes" => l.writes.push(Pattern::new(v)?),
+            _ => return Err(format!("모르는 인자: {}", p[0])),
+        }
+    }
+    if l.only.is_empty() {
+        return Err("--only 가 없음".into());
+    }
+    Ok((dir.into(), l))
+}
+
 impl Server {
     pub fn new(dir: PathBuf) -> Server {
-        Server { plays: Keeper::new(dir.clone()), dir, games: vec![], closed: vec![], made: 0, batches: false }
+        Server { plays: Keeper::new(dir.clone()), dir, games: vec![], closed: vec![], made: 0, batches: false, limits: None }
+    }
+
+    fn open_to(&self, tool: &str) -> bool {
+        self.limits.as_ref().is_none_or(|l| l.only.iter().any(|t| t == tool))
+    }
+
+    /// 도구가 이 파일을 써도 되는가
+    fn may_write(&self, path: &str) -> Result<(), String> {
+        match &self.limits {
+            Some(l) if !l.writes.iter().any(|w| w.holds(path)) => Err(format!("{path}: 이 작업의 쓰기 범위 밖")),
+            _ => Ok(()),
+        }
     }
 
     fn game(&mut self, a: &Args) -> Result<&mut Session, String> {
@@ -527,8 +579,12 @@ impl Server {
 
     fn save_trace(&mut self, a: &Args) -> Answer {
         let plays = self.plays.clone();
-        let s = self.game(a)?;
         let name = a.text("name").unwrap();
+        if a.text("expect").is_none() {
+            self.may_write(&format!("proof/play/{name}.trace"))?;
+            a.text("note").map_or(Ok(()), |_| self.may_write(&format!("proof/play/{name}.report.json")))?;
+        }
+        let s = self.game(a)?;
         match a.text("expect") {
             None => {
                 let kept = s.keep(name, a.on("replace"))?;
@@ -725,6 +781,9 @@ impl Server {
         let name = a.text("name").unwrap();
         let i = art::Import { name, from: &from, source: a.text("source"), license: a.text("license"), size, replace: a.on("replace") };
         if let Some(set) = a.text("candidate") {
+            if !self.open_to("candidate_add") {
+                return Err("이 작업에서는 후보를 둘 수 없음".into());
+            }
             let (img, r, origin) = art::clean(&bytes, &o, &i)?;
             let of = format!("art/{}.png", name.strip_suffix(".png").unwrap_or(name));
             let new = candidates::New { of: &of, bytes: &picture::write(&img), say: a.text("say").unwrap_or(""), by: Some(json!({ "agent": "mcp" })), origin: Some(origin) };
@@ -732,6 +791,7 @@ impl Server {
             let o = json!({ "candidate": format!("{set}/{letter}"), "of": of, "size": [img.w, img.h], "colors": r.palette.len(), "fit": r.fit, "doubtful": r.fit < 0.85, "note": "사람이 고르기 전에는 게임에 들어가지 않는다" });
             return Ok(vec![Out::Picture(picture::write(&grow(&img, (512 / img.w.max(img.h)).clamp(1, 16)))), Out::Text(o.to_string())]);
         }
+        self.may_write(&format!("art/{}.png", name.strip_suffix(".png").unwrap_or(name)))?;
         let (img, r) = art::import(&f, &bytes, &o, &i)?;
         let o = json!({ "sprite": format!("{}.png", name.strip_suffix(".png").unwrap_or(name)), "size": [img.w, img.h], "colors": r.palette.len(), "cell": r.cell, "fit": r.fit, "doubtful": r.fit < 0.85 });
         Ok(vec![Out::Picture(picture::write(&grow(&img, (512 / img.w.max(img.h)).clamp(1, 16)))), Out::Text(o.to_string())])
@@ -817,8 +877,8 @@ const VERSION: i64 = -32022;
 impl Server {
     fn call(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params["name"].as_str().ok_or((PARAMS, "name 이 필요함".to_string()))?;
-        let known = || TOOLS.iter().map(|t| t.name).collect::<Vec<_>>().join(", ");
-        let t = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| (PARAMS, format!("모르는 도구 `{name}` (있는 것: {})", known())))?;
+        let known = || TOOLS.iter().map(|t| t.name).filter(|t| self.open_to(t)).collect::<Vec<_>>().join(", ");
+        let t = TOOLS.iter().find(|t| t.name == name && self.open_to(name)).ok_or_else(|| (PARAMS, format!("모르는 도구 `{name}` (있는 것: {})", known())))?;
         let given = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(m)) => m.clone(),
@@ -891,7 +951,7 @@ impl Server {
             "ping" if !modern => Ok(json!({})),
             "tools/list" if params.get("cursor").is_some_and(|c| !c.is_null()) => Err((PARAMS, "목록은 한 번에 다 준다. cursor 를 준 적이 없음".into())),
             "tools/list" => {
-                let mut r = json!({ "tools": TOOLS.iter().map(schema).collect::<Vec<_>>() });
+                let mut r = json!({ "tools": TOOLS.iter().filter(|t| self.open_to(t.name)).map(schema).collect::<Vec<_>>() });
                 if modern {
                     r["ttlMs"] = 3_600_000.into();
                     r["cacheScope"] = "private".into();
@@ -932,11 +992,11 @@ fn ids(line: &str) -> (Option<String>, Option<String>) {
 ///
 /// 읽기는 따로 한다: 긴 일을 하는 동안에도 취소를 알아듣는다. 하던 일을 끊지는 않지만 답은 보내지 않고,
 /// 아직 시작하지 않은 일은 시작하지 않는다. 플레이를 적어 두는 것도 따로 한다: 긴 검수가 도는 중에 꺼져도 남는다.
-pub fn serve(dir: PathBuf) {
+pub fn serve(dir: PathBuf, limits: Option<Limits>) {
     let waiting: Waiting = Arc::default();
     let (to, lines) = channel::<String>();
     let heard = waiting.clone();
-    let mut s = Server::new(dir);
+    let mut s = Server { limits, ..Server::new(dir) };
     let plays = s.plays.clone();
     let (busy, over) = channel::<()>();
     std::thread::spawn(move || {

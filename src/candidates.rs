@@ -174,13 +174,18 @@ pub fn add(dir: &Path, name: &str, new: New) -> Result<String, String> {
         let file = format!("{letter}.{}", if art { "png" } else { "moru" });
         f.write(&format!("{at}/{file}"), new.bytes)?;
         set.choices.insert(letter.to_string(), Choice { file, hash, say, by: new.by, origin: new.origin });
-        save(&f, name, &set)?;
+        save(&f, name, &set, false)?;
         Ok(letter.to_string())
     })
 }
 
-fn save(f: &Fence, name: &str, set: &Set) -> Result<(), String> {
-    f.write(&format!("{}/{SET}", folder(name)?), (serde_json::to_string_pretty(set).unwrap() + "\n").as_bytes())
+fn save(f: &Fence, name: &str, set: &Set, person: bool) -> Result<(), String> {
+    let (path, text) = (format!("{}/{SET}", folder(name)?), serde_json::to_string_pretty(set).unwrap() + "\n");
+    if person {
+        // 후보는 AI 도 더한다. 사람의 것은 고른 이력이다
+        ledger::by_person(f, &path, &serde_json::to_vec(&set.picked).unwrap());
+    }
+    f.write(&path, text.as_bytes())
 }
 
 /// 견줄 때 나란히 놓는 것 하나. `지금` 은 지금 쓰는 것이다
@@ -284,13 +289,16 @@ impl Pick {
                 None => None,
                 Some(b) => Some(self.keep(&f, &b)?),
             };
+            ledger::by_person(&f, &self.set.of, &new);
             f.write(&self.set.of, &new)?;
             if let Some(n) = self.set.of.strip_prefix("art/") {
                 art::note(&f, n, self.choice().origin.as_ref().unwrap_or(&json!({ "from": format!("{FOLDER}/{}/{}", self.name, self.choice().file), "source": null, "license": null })))?;
+                let list = format!("art/{}", art::LIST);
+                ledger::by_person(&f, &list, &f.read(&list, MOST)?);
             }
             let mut set = self.set.clone();
             set.picked.push(Picked { choice: self.letter.clone(), hash: self.choice().hash.clone(), at: ledger::now(), via: via.into(), was });
-            save(&f, &self.name, &set)
+            save(&f, &self.name, &set, true)
         })?;
         // 디스크에 있는 것이 사실이다
         if current(&f, &self.set.of)?.map(|b| sha256(&b)).as_ref() != Some(&self.choice().hash) {
@@ -332,8 +340,11 @@ impl Pick {
                 if f.read(&path, MOST)? == b {
                     return Ok(file);
                 }
-            } else if f.create(&path, b)? {
-                return Ok(file);
+            } else {
+                ledger::by_person(f, &path, b);
+                if f.create(&path, b)? {
+                    return Ok(file);
+                }
             }
         }
         unreachable!()

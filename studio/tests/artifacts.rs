@@ -6,12 +6,14 @@
 use moru::registry::{self, Ask, Input, Shelf};
 use moru::review::{self, Answer};
 use moru::snap::Img;
+use moru::work::fake::Fake;
 use moru::{candidates, ledger, picture, project};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use studio::consent::Letter;
 use studio::desk::Desk;
@@ -67,7 +69,7 @@ impl Place {
         project::open(&self.0).unwrap().ok().unwrap()
     }
     fn desk(&self) -> Desk {
-        let d = Desk::new(false, |_| {});
+        let d = Desk::new(false, Arc::new(Fake::of(vec![])), |_, _| {});
         d.open(&self.0).unwrap();
         until(&d, "첫 셈", |s| s["book"]["rows"].is_array());
         d

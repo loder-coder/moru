@@ -34,6 +34,18 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 
 `moru new` 는 AI가 스스로 승인하지 못하게 하는 Claude Code 설정과 git 저장소도 함께 만든다. `spec.lock` 의 변경 기록이 곧 "언제 무엇을 승인했는가"다.
 
+### 할 일 하나를 맡기기
+
+`claude` 와 이야기하는 대신, 할 일과 쓸 수 있는 자리를 정해 하나씩 맡길 수도 있다. moru가 Claude Code(설치하고 로그인한 것)를 켜고, 끝나면 바뀐 파일을 직접 견주고 검수를 다시 돌려 확인한다.
+
+```
+moru artifacts --begin        # 결과물마다 검수와 승인을 적는 대장을 시작한다 (한 번만)
+moru tasks --agent example-sprite --goal "8x8 동전 그림. 이름은 coin" --writes src/art-coin.moru
+moru work                     # 준비된 작업을 차례로 맡긴다. Ctrl+C 로 멈춘다
+```
+
+만드는 역할은 `.moru/agents/` 의 파일 둘로 더한다. 들어 있는 것은 견본 하나다([작업 계약](docs/AGENT_CONTRACTS.md)).
+
 예제 `examples/cave` 는 맵과 배열을 쓰는 점프 게임이다. `moru run examples/cave --replay can_clear` 로 기계가 찾아낸 클리어 영상을 볼 수 있다. `examples/bricks` 는 마우스로 하는 벽돌 깨기다.
 
 ## 게임에 쓸 수 있는 것
@@ -59,10 +71,11 @@ moru build -o mygame.exe    # 파일 하나짜리 배포판
 - [docs/RENDERING_ARCHITECTURE.md](docs/RENDERING_ARCHITECTURE.md) — 그리기의 구조와 측정한 속도. [카메라](docs/CAMERA_SYSTEM.md) · [타일](docs/TILEMAP_SYSTEM.md) · [애니메이션](docs/ANIMATION_SYSTEM.md) · [섞기](docs/BLENDING_SYSTEM.md) · [이어지는 타일](docs/AUTO_TILE_SYSTEM.md)
 - [docs/SOUND_SYSTEM.md](docs/SOUND_SYSTEM.md) — 효과음, 음악, 음량, 소리 장치. [소리를 만드는 법](docs/SOUND_SYNTHESIS.md) · [준비된 효과음의 설계](docs/SOUND_DESIGN_GUIDE.md)
 - [docs/AI_QA_OBSERVABILITY.md](docs/AI_QA_OBSERVABILITY.md) — AI가 플레이하며 문제를 찾는 도구: 일어난 일과 까닭, 지표
+- [docs/AGENT_CONTRACTS.md](docs/AGENT_CONTRACTS.md) — AI에게 작업을 맡기는 방법: 정의, 권한, 확인, 다시 하기. [실행기](docs/PROVIDER_ARCHITECTURE.md)
 - [docs/MCP_COMPATIBILITY.md](docs/MCP_COMPATIBILITY.md) · [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) · [docs/SESSION_PERFORMANCE.md](docs/SESSION_PERFORMANCE.md) — AI 도구와의 연결, 파일을 지키는 방법, 측정한 속도
 
-데스크톱 창(Studio)에서는 프로젝트를 열어 돌려 보고, 검수 결과를 보고, 규칙과 그림·소리·맵을 하나씩 승인하거나 고칠 곳에 상자를 쳐서 돌려보낸다([보고 승인하기](docs/VISUAL_APPROVAL.md), [결과물 대장](docs/ARTIFACT_REGISTRY.md)). AI와의 대화는 아직 이어져 있지 않다. 짓는 법과 구조는 [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md)에 있다.
+데스크톱 창(Studio)에서는 프로젝트를 열어 돌려 보고, 검수 결과를 보고, 규칙과 그림·소리·맵을 하나씩 승인하거나 고칠 곳에 상자를 쳐서 돌려보낸다([보고 승인하기](docs/VISUAL_APPROVAL.md), [결과물 대장](docs/ARTIFACT_REGISTRY.md)). 아래의 칸에 할 일을 적어 Claude Code에게 맡길 수도 있다. 짓는 법과 구조는 [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md)에 있다.
 
-앞으로 만들 것(에이전트, 에셋 과정)의 설계는 [제품 비전](docs/PRODUCT_VISION.md)과 [구현 순서](docs/IMPLEMENTATION_ROADMAP.md)에서 시작한다. 무엇이 되고 무엇이 아직 없는지는 [현재 상태 평가](docs/CURRENT_STATE_AUDIT.md)에 있다.
+앞으로 만들 것(만드는 역할들, 에셋 과정)의 설계는 [제품 비전](docs/PRODUCT_VISION.md)과 [구현 순서](docs/IMPLEMENTATION_ROADMAP.md)에서 시작한다. 무엇이 되고 무엇이 아직 없는지는 [현재 상태 평가](docs/CURRENT_STATE_AUDIT.md)에 있다.
 
 글꼴은 Galmuri11 (SIL OFL 1.1). 가져다 쓴 코드와 라이선스는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있고 `moru licenses` 로도 볼 수 있다. 만든 게임을 나눠 줄 때 함께 넣는다.

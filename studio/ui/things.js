@@ -74,6 +74,8 @@ export function show(name) {
   $('past').value = ''
   marks.clear()
   cover('item')
+  // 내용이 올 때까지는 앞의 것이 보인다. 그것을 보고 누르지 않게 한다. draw 가 다시 켠다
+  for (const b of ['item-yes', 'item-change', 'item-no']) $(b).disabled = true
   $('item-body').scrollTop = 0
   load().then(() => $('item-name').focus())
 }
@@ -103,6 +105,9 @@ async function load() {
   draw()
 }
 
+/** 맡긴 작업이 만든 것이면 누가 어느 작업으로 만들었는지가 함께 적혀 있다 */
+const maker = by => by?.agent ? by.agent + (by.task ? ` (${by.task}번 작업)` : '') : typeof by === 'string' ? by : '적혀 있지 않음'
+
 const pre = textContent => el('pre', { textContent })
 
 function draw() {
@@ -113,7 +118,7 @@ function draw() {
   const [machine, person] = two(r)
   const facts = [
     ['기계의 검수', machine], ['사람의 승인', person, r.approval && ` · 마지막 승인 ${when(r.approval.at)} (${VIA[r.approval.via] ?? r.approval.via}${r.approval.version ? `, ${r.approval.version}판` : ''})`],
-    ['버전', r.version ? `${r.version}판` : '아직 대장에 없음'], ['만든 쪽', r.by ?? '적혀 있지 않음'],
+    ['버전', r.version ? `${r.version}판` : '아직 대장에 없음'], ['만든 쪽', maker(r.by)],
     ['기대는 것', r.needs.length ? el('span', {}, ...r.needs.flatMap((n, i) => [i ? ', ' : '', el('button', { className: 'link', textContent: n.name, onclick: () => show(n.name) }), n.stale ? el('span', { className: 'wait', textContent: ` (바뀜${n.was ? `: ${n.was}판 → ${n.now ?? '?'}판` : ''})` }) : null])) : '없음'],
     ...(r.why.length ? [['까닭', r.why.join('\n')]] : []),
     ...(more?.art ? [['출처', more.art.source ?? '적혀 있지 않음'], ['이용 허락', more.art.license ?? '적혀 있지 않음']] : []),

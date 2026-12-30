@@ -125,8 +125,11 @@ impl Proposal {
     fn keep(&self, via: &str) -> Result<(), String> {
         let p = &self.project;
         let yes = Yes { hash: p.contract_hash(), version: None, at: ledger::now(), via: via.into(), after: 0, files: files(p) };
-        ledger::edit(&Fence::new(&p.dir)?, |all| {
+        let f = Fence::new(&p.dir)?;
+        ledger::edit(&f, |all| {
             let e = all.entry(SPEC.into()).or_insert_with(|| Entry { kind: SPEC.into(), at: vec!["spec/".into()], ..Entry::default() });
+            let (path, bytes) = ledger::yes_mark(SPEC, &yes);
+            ledger::by_person(&f, &path, &bytes);
             e.approved.push(yes);
             Ok(())
         })

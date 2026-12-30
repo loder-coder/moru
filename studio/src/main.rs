@@ -6,6 +6,7 @@
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
+use studio::crew::Installed;
 use studio::desk::Desk;
 use tauri::ipc::Response;
 use tauri::webview::NewWindowResponse;
@@ -62,13 +63,25 @@ async fn frame(desk: Desks<'_>, after: u32) -> Result<Response, ()> {
 const BROWSER: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --host-resolver-rules=\"MAP * ~NOTFOUND\"";
 
 fn main() {
+    // 맡은 AI 가 쓰는 MCP 서버. Claude Code 가 이 실행 파일을 `mcp <폴더> --only … --writes …` 로 켠다. 창은 띄우지 않는다
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if args.first().is_some_and(|a| a == "mcp") {
+        match moru::mcp::worker(&args[1..]) {
+            Ok((dir, limits)) => return moru::mcp::serve(dir, Some(limits)),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+    }
     let app = tauri::Builder::default()
         .plugin(studio::answers::approval())
         .plugin(studio::answers::review())
+        .plugin(studio::answers::work())
         .invoke_handler(tauri::generate_handler![state, choose, run, stop, text, press, frame])
         .setup(|app| {
             let to = app.handle().clone();
-            let desk = Arc::new(Desk::new(true, move |state| drop(to.emit("state", state))));
+            let desk = Arc::new(Desk::new(true, Arc::new(Installed), move |name, v| drop(to.emit(name, v))));
             app.manage(desk.clone());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Moru Studio")
@@ -92,9 +105,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Studio 의 창을 만들지 못함 (WebView2 런타임이 있어야 합니다)");
     app.run(|app, e| {
-        // 게임이 저장을 마치고 끝난 뒤에 나간다
+        // 게임이 저장을 마치고, 하던 작업을 멈추고 확인한 뒤에 나간다
         if let RunEvent::Exit = e {
-            app.state::<Arc<Desk>>().stop();
+            app.state::<Arc<Desk>>().leave();
         }
     });
 }

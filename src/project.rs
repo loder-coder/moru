@@ -133,8 +133,10 @@ impl Project {
     }
 
     pub fn accept(&self) -> Result<(), String> {
-        let s = serde_json::to_string_pretty(&self.contract()).unwrap();
-        Fence::new(&self.dir)?.write("spec.lock", (s + "\n").as_bytes())
+        let s = serde_json::to_string_pretty(&self.contract()).unwrap() + "\n";
+        let f = Fence::new(&self.dir)?;
+        crate::ledger::by_person(&f, "spec.lock", s.as_bytes());
+        f.write("spec.lock", s.as_bytes())
     }
 
     pub fn trace(&self, goal: &str) -> Option<Trace> {

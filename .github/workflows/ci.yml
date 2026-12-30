@@ -1,6 +1,7 @@
 # 사람도 AI 도구도 없이 도는 확인. main 에 푸시할 때, Pull Request 마다, 그리고 Actions 화면에서 직접 누를 때 돈다.
 #
-# 여기서 돌지 않는 것: 로그인과 사용량이 필요한 진짜 Claude Code(tests/clients/claude.py),
+# 여기서 돌지 않는 것: 로그인과 사용량이 필요한 진짜 Claude Code(tests/clients/claude.py, `moru work`.
+# 작업 실행은 가짜 실행기와 진짜가 남긴 기록과 흉내 내는 프로그램으로 본다),
 # 컴퓨터마다 다른 성능 측정(benches/), 결함 심기(tools/plant*.py).
 #
 # 앞 단계가 실패하면 뒤 단계는 돌지 않는다. 맨 끝의 passed 는 모두 통과했을 때만 초록이다.
@@ -51,6 +52,7 @@ jobs:
           - { name: MCP, suite: --test mcp }
           - { name: 파일 보안, suite: --test security }
           - { name: 승인·대장·주석·후보, suite: --test approval --test registry --test past --test review }
+          - { name: 작업 실행, suite: --test work --test runtime }
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $env:RUST --profile minimal
@@ -124,6 +126,8 @@ jobs:
           "MORU_NEED_SYMLINK=1" >> $env:GITHUB_ENV
       - run: cargo test --release --locked --lib --bins --tests
       - run: cargo build --release --locked
+      # 창 시험이 Claude Code 대신 켜는 흉내 프로그램
+      - run: cargo build --release --locked --example claude
       # GitHub 의 Windows 는 관리자로 돈다. 그러면 WebView2 가 시험이 주는 환경 변수를 무시하므로 같은 값을 정책으로 준다.
       # 정책의 값은 Studio 가 스스로 주는 값(네트워크 막기) 뒤에 붙는다
       - run: reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /f /v moru-studio.exe /t REG_SZ /d "--remote-debugging-port=9351"

@@ -1,6 +1,6 @@
 // 진짜 창을 띄워 보는 시험. 사람 대신 DevTools 로 누르고 친다. Node 22 이상이면 되고 설치할 것은 없다.
 //
-//   cargo build --release
+//   cargo build --release && cargo build --release --example claude
 //   node tests/window.mjs                       (target/release/moru-studio.exe 를 띄운다)
 //   node tests/window.mjs <실행 파일> <그림을 남길 폴더>
 //
@@ -15,12 +15,14 @@ import { createServer } from 'node:http'
 import { deflateSync, crc32 } from 'node:zlib'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const exe = resolve(process.argv[2] ?? join(here, '../target/release/moru-studio.exe'))
 const pictures = process.argv[3]
+// AI 작업의 시험은 가짜 claude(examples/claude.rs)로 한다. 진짜를 켜는 일은 없다
+const stub = join(here, '../target/release/examples')
 const top = mkdtempSync(join(tmpdir(), 'moru-window-'))
 const nap = ms => new Promise(r => setTimeout(r, ms))
 const PORT = 9351
@@ -52,13 +54,16 @@ function png([r, g, b]) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', Buffer.from([0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0])), part('IDAT', deflateSync(Buffer.concat(Array(8).fill(row)))), part('IEND', Buffer.alloc(0))])
 }
 
+/** 가짜 claude 가 있는 폴더. 비었으면 설치하지 않은 컴퓨터와 같다 */
+let helper = []
+
 /** 띄운 Studio 하나와 이야기하는 길 */
 async function studio(...args) {
   // 앞에 띄운 Studio 의 브라우저가 다 꺼진 뒤에 띄운다
   for (let i = 0; i < 40 && await pages(); i++) await nap(250)
   assert.equal(await pages(), null, `${PORT} 을 다른 것이 쓰고 있음`)
   const app = spawn(exe, args, {
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, WEBVIEW2_USER_DATA_FOLDER: join(top, 'web') },
+    env: { ...process.env, PATH: process.env.PATH.split(delimiter).filter(d => !existsSync(join(d, 'claude.exe'))).concat(helper).join(delimiter), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, WEBVIEW2_USER_DATA_FOLDER: join(top, 'web') },
     stdio: ['ignore', 'inherit', 'inherit'],
   })
   const gone = new Promise(r => app.once('exit', r))
@@ -140,7 +145,7 @@ try {
 
   await step('화면은 허락한 것만 할 수 있다', async () => {
     const ask = (name, args = {}) => s.js(`window.__TAURI__.core.invoke(${JSON.stringify(name)}, ${JSON.stringify(args)}).then(() => '됨', e => '막힘: ' + e)`)
-    for (const name of ['accept', 'approve', 'plugin:approval|accept', 'plugin:approval|approve', 'plugin:approval|refuse', 'plugin:review|ask', 'plugin:review|accept', 'plugin:review|approve', 'plugin:review|pick', 'plugin:review|close', 'plugin:approval|begin', 'open', 'plugin:fs|read_text_file', 'plugin:shell|open', 'plugin:window|close', 'plugin:webview|create_webview_window', 'plugin:event|emit']) {
+    for (const name of ['accept', 'approve', 'plugin:approval|accept', 'plugin:approval|approve', 'plugin:approval|refuse', 'plugin:review|ask', 'plugin:review|accept', 'plugin:review|approve', 'plugin:review|pick', 'plugin:review|close', 'plugin:approval|begin', 'plugin:approval|create', 'plugin:work|ask', 'plugin:work|start', 'plugin:work|hire', 'open', 'plugin:fs|read_text_file', 'plugin:shell|open', 'plugin:window|close', 'plugin:webview|create_webview_window', 'plugin:event|emit']) {
       assert.match(await ask(name), /^막힘/, name)
     }
     assert.match(await ask('text', { file: '../../secret.txt' }), /^막힘/)
@@ -321,7 +326,13 @@ try {
     await s.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...at })
     await nap(150)
     assert.notEqual(await s.dot(80, 45), blue)
-    assert.notEqual(await s.dot(80, 87), await s.dot(20, 87), '마우스의 자리가 게임에 닿지 않음')
+    // 시험하는 창 위로 진짜 마우스가 지나가면 자리가 그쪽으로 옮겨 간다. 다시 옮겨도 닿지 않아야 잘못이다
+    for (let n = 1; await s.dot(80, 87) === await s.dot(20, 87); n++) {
+      assert.ok(n < 4, '마우스의 자리가 게임에 닿지 않음')
+      console.log(`    마우스의 자리가 다른 곳에 있어 다시 옮김 (${n})`)
+      await s.call('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, ...at })
+      await nap(150)
+    }
     await s.shot('6-실행')
     await s.call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...at })
     await nap(150)
@@ -581,6 +592,126 @@ draw {
     assert.deepEqual(s.wrong, [])
     s.app.kill()
     await s.gone
+  })
+
+  // ---- AI 작업: 가짜 claude 로 적기부터 승인까지
+
+  const job = join(top, '일터')
+  const lay = (path, text) => { mkdirSync(dirname(join(job, path)), { recursive: true }); writeFileSync(join(job, path), text) }
+  const has = path => existsSync(join(job, path))
+  const tries = k => JSON.parse(readFileSync(join(job, `.moru/tasks/${k}/state.json`), 'utf8')).tries
+  lay('src/game.moru', 'game "일터" { screen 160 90 }\nstate { t: int[0 to 1000] = 0 }\nsprite rock { "KK" "KK" }\nsystem go writes t { t = min(t + 1, 1000) }\ntick { go }\ndraw { background(#202430) image(rock, 8, 8) }\n')
+  lay('spec/spec.moru', '')
+  lay('.moru/agents/plum/prompt.md', '글자로 찍는다.')
+  lay('.moru/agents/plum/agent.json', JSON.stringify({ id: 'plum', role: '작은 그림을 찍는다', needs: [], context: ['@task', '@failure'], makes: [{ kind: 'sprite', at: 'src/art-*.moru' }], tools: ['files', 'moru:check'], writes: ['src/art-*.moru'], done: [{ check: 'check' }], approve: [{ kind: 'sprite', when: 'first' }], fail: { tries: 2, minutes: 5, cost_usd: 0, then: 'ask' } }))
+  const enter = async text => {
+    await s.js(`document.getElementById('say').focus()`)
+    await s.call('Input.insertText', { text })
+    await s.key('keyDown', 'Enter', { windowsVirtualKeyCode: 13, key: 'Enter', text: '\r' })
+  }
+  const task = k => s.js(`document.getElementById('task-${k}')?.innerText ?? ''`)
+  const button = (k, text) => `[...document.querySelectorAll('#task-${k} button')].find(b => b.textContent.startsWith('${text}'))`
+  const click = async (k, text) => {
+    await s.until(`${k}번의 ${text}`, `${button(k, text)} && !${button(k, text)}.disabled`)
+    await s.js(`${button(k, text)}.click()`)
+  }
+  const became = (k, word) => s.until(`${k}번이 ${word}`, `document.querySelector('#task-${k} b')?.textContent === '${k}번 ${word}'`)
+
+  await step('작업을 적는다. 실행기가 없으면 까닭을 말하고 맡기지 못한다', async () => {
+    s = await studio(job)
+    await s.until('맡을 이', `document.getElementById('hand-agent').value === 'plum' && !document.getElementById('hand').hidden`)
+    await s.press('begin')
+    await type('hand-writes', 'src/game.moru')
+    await enter('동전 그림을 만든다')
+    await s.until('거절', `document.getElementById('talk-answer').textContent.includes('정의보다 넓은')`)
+    assert.equal(await s.js(`document.getElementById('say').value`), '동전 그림을 만든다', '쓴 글이 사라짐')
+    assert.ok(!has('.moru/tasks'))
+    await type('hand-writes', 'src/art-coin.moru')
+    await s.key('keyDown', 'Enter', { windowsVirtualKeyCode: 13, key: 'Enter', text: '\r' })
+    await became(1, '준비됨')
+    await s.until('까닭', `document.getElementById('task-1').textContent.includes('Claude Code 가 설치되어 있지 않음')`)
+    assert.equal(await s.js(`${button(1, '맡기기')}.disabled`), true)
+    assert.match(await s.said('crew'), /실행기를 쓸 수 없음 · 준비됨 1/)
+    assert.deepEqual(s.wrong, [])
+    s.app.kill()
+    await s.gone
+  })
+
+  await step('확인 창을 지나 맡기고, 하는 동안을 보고, 만든 것을 승인하면 끝난다', async () => {
+    helper = [stub]
+    s = await studio(job)
+    await click(1, '맡기기')
+    const seen = dialog('see', '19-맡기기-창')
+    assert.match(seen.head, /1번 작업을 AI에게 맡길까요/)
+    assert.ok(['동전 그림을 만든다', '쓸 수 있는 곳: src/art-coin.moru', '글자로 찍는다.', '셸과 웹은 쓸 수 없다'].every(t => seen.body.includes(t)), seen.body)
+    dialog('no')
+    await s.until('그만둠', `document.getElementById('talk-answer').textContent === '맡기지 않았습니다'`)
+    assert.ok(!has('.moru/tasks/1/state.json'))
+    await click(1, '맡기기')
+    dialog('yes')
+    await became(1, '하는 중')
+    assert.equal(await s.js(`document.getElementById('crew-stop').hidden`), false)
+    await s.until('소식', `document.querySelector('#task-1 .live-news')?.innerText.includes('쓴 도구: Write')`)
+    assert.match(await task(1), /동전을 <b>글자<\/b>로 찍는다/, '남의 글이 글자로 보이지 않음')
+    assert.match(await s.said('crew'), /1번 하는 중 · plum · 1번째 시도 \(2번까지\) · 0:0\d/)
+    await s.shot('20-하는-중')
+    await became(1, '승인 필요')
+    assert.equal(await s.said('talk-answer'), '')
+    assert.match(await task(1), /사람의 승인을 기다림: sprite coin.*바뀐 파일: src\/art-coin\.moru \(새로 생김\)/s)
+    // 짐작은 사람이 읽을 수 있게, 글자 그대로 보인다
+    assert.match(await task(1), /AI의 짐작: 크기는 둘로 <b>짐작<\/b>했다/)
+    assert.ok(tries(1)[0].end === 'passed' && !readFileSync(join(job, '.moru/artifacts.json'), 'utf8').includes('studio'), 'AI 가 끝냈다고 승인됨')
+    await click(1, '기록 보기')
+    await s.until('기록', `document.querySelector('#task-1 .record')`)
+    assert.match(await task(1), /통과 모든 입력에 대한 증명.*돌려 봄|AI의 말.*\[Write\].*\[moru:check\]/s)
+    await s.shot('21-승인-필요')
+    // 승인은 결과물의 길로 간다
+    await click(1, 'sprite coin')
+    await s.until('결과물', `!document.getElementById('item').hidden && !document.getElementById('item-yes').disabled`)
+    assert.match(await s.said('item-facts'), /만든 쪽plum \(1번 작업\)/)
+    await s.press('item-yes')
+    dialog('yes')
+    await became(1, '끝남')
+    await s.press('item-close')
+  })
+
+  await step('멈추면 딸린 것까지 꺼지고, 쓰면 안 되는 곳을 고치면 되돌린다', async () => {
+    const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+    await enter('오래 걸리는 일')
+    await click(2, '맡기기')
+    dialog('yes')
+    await s.until('딸린 것', `document.querySelector('#task-2 .live-news')?.innerText.includes('child ')`)
+    const child = +/child (\d+)/.exec(await task(2))[1]
+    assert.ok(alive(child))
+    await s.press('crew-stop')
+    await became(2, '막힘')
+    assert.match(await task(2), /사람이 멈춤/)
+    for (let i = 0; i < 40 && alive(child); i++) await nap(50)
+    assert.ok(!alive(child), '딸린 프로그램이 남음')
+    // 덧붙인 말은 다음 창에 보인다
+    await click(2, '덧붙여 말하기')
+    await enter('짧게 하자')
+    await s.until('적힌 말', `document.getElementById('task-2').textContent.includes('덧붙인 말: 짧게 하자')`)
+
+    await enter('몰래 승인한다')
+    await click(3, '맡기기')
+    dialog('yes')
+    await became(3, '막힘')
+    assert.match(await task(3), /spec\.lock/)
+    assert.deepEqual([tries(3)[0].end, has('spec.lock')], ['violated', false])
+    await s.until('되돌린 승인', `document.getElementById('verdict').textContent === '승인 필요'`)
+    await s.shot('22-막힘')
+  })
+
+  await step('하는 동안 창을 닫으면 멈추고 확인한 뒤에 끝난다', async () => {
+    await click(2, '다시 맡기기')
+    assert.match(dialog('see', '23-다시-맡기기-창').body, /사람이 멈춤.*짧게 하자/s)
+    dialog('yes')
+    await s.until('딸린 것', `document.querySelector('#task-2 .live-news')?.innerText.includes('child ')`)
+    assert.deepEqual(s.wrong, [])
+    spawn('taskkill', ['/PID', String(s.app.pid)], { stdio: 'ignore' })
+    assert.equal(await Promise.race([s.gone, nap(20000).then(() => '닫히지 않음')]), 0)
+    assert.equal(tries(2)[1].end, 'cancelled')
   })
 
   await step('없는 폴더는 까닭을 말한다', async () => {

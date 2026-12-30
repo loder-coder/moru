@@ -1,6 +1,6 @@
 # Studio의 구조
 
-사람이 게임을 열어, 돌려 보고, 기계의 검수 결과를 보는 데스크톱 창이다. 코드는 [`studio/`](../studio)에 있고, 이 문서는 **지금 있는 것**(단위 5와 6)을 적는다. 앞으로의 화면은 [화면 설계](DESKTOP_UX_SPECIFICATION.md)에 있다.
+사람이 게임을 열어, 돌려 보고, 기계의 검수 결과를 보는 데스크톱 창이다. 코드는 [`studio/`](../studio)에 있고, 이 문서는 **지금 있는 것**(단위 5~7)을 적는다. 앞으로의 화면은 [화면 설계](DESKTOP_UX_SPECIFICATION.md)에 있다.
 
 ## 지금 되는 것과 안 되는 것
 
@@ -13,7 +13,8 @@
 | 파일이 바뀌면 저절로 다시 검수하고, 돌던 게임이 옛것임을 알리기 | 구현. 시험함 |
 | 저장되는 값(`saved`) 읽고 쓰기 | 구현. 시험함 |
 | 소리와 게임패드 | `moru run`과 같은 코드를 부른다. **Studio에서 사람이 확인하지 않았다** |
-| 대화 칸 | 글을 받아 창에 보이기만 한다. **AI는 이어져 있지 않다** |
+| 대화 칸 | [작업을 적고 맡긴다](#ai-작업). 자유로운 대화는 아니다 |
+| AI에게 작업 맡기기, 하는 모습 보기, 멈추기, 기록 보기 | 구현. 시험함. 진짜 Claude Code로도 했다 |
 | 명세의 승인, 거절, 수정 요청 | 구현. 시험함 ([ADR 0032](ADR/0032-approval-through-a-native-window.md)) |
 | [결과물 대장](ARTIFACT_REGISTRY.md): 목록, 종류와 이름으로 찾기, 판, 의존, 옛 판과 견주기, 하나씩 승인·거절·수정 요청, 전체 검수 | 구현. 시험함 |
 | [후보 견주기](VISUAL_APPROVAL.md#a--b): 그림과 게임에 넣은 모습을 나란히, 고르기 | 구현. 시험함 |
@@ -28,7 +29,7 @@
 ```
  studio/ui/            웹 화면: 상태를 받아 그리고, 화면을 청하고, 입력을 보낸다
     │ 명령               ▲ 알림 하나 (state)
-    ▼                    │
+    ▼                    │ (맡긴 작업의 소식은 live)
  studio/src/main.rs    창과 명령을 잇기만 한다 (Tauri)
     ▼
  studio/src/lib.rs     창을 모르는 보통의 Rust
@@ -39,11 +40,12 @@
     book      결과물 대장, 답, 후보를 화면에 보일 꼴로. 저마다 이름표(해시)를 단다
     looking   멈춘 순간, 상자, 주석
     hearing   소리 하나를 들려준다
-    answers   화면이 청하는 길 둘: approval(창 띄우기)과 review(나머지)
+    answers   화면이 청하는 길 셋: approval(창 띄우기), review(보고 답하기), work(작업)
+    crew      AI에게 맡길 작업: 목록, 확인 창의 글, 맡긴 뒤의 소식
     consent   승인할 것을 사람에게 보이는 글과 그림으로
     confirm   Windows의 확인 창
     ▼
- moru 라이브러리        Session, verify, Fence, 소리, 저장, 대장과 승인 (registry, approval, review, candidates)
+ moru 라이브러리        Session, verify, Fence, 소리, 저장, 대장과 승인 (registry, approval, review, candidates), 조율자 (work)
 ```
 
 엔진은 Studio를 모른다. 별도 크레이트이고 Node가 필요 없다([ADR 0029](ADR/0029-studio-beside-the-engine.md)). 단위 5에서 엔진을 고친 것은 `play.rs`에 숨어 있던 저장 파일과 게임패드를 함께 쓰도록 공개한 것뿐이고, 언어, 검증기, 가상 기계, 렌더러는 한 줄도 바뀌지 않았다.
@@ -63,6 +65,19 @@
 대장은 게임의 검수와 따로 셈한다. 파일이 바뀌면 바뀐 것과 거기에 기대는 것만 다시 셈하고, 승인 하나에 증명을 다시 하지 않는다.
 
 규칙이 깨지면 게임은 그 틱에서 멈추고 까닭을 보인다. 엔진 안에서 문제가 생겨도 게임의 줄기만 끝나고 창은 남는다.
+
+## AI 작업
+
+순서를 정하고 확인하는 것은 모두 엔진의 [조율자](AGENT_CONTRACTS.md)다. Studio가 하는 일은 셋이다: 작업을 적고, 확인 창에서 묻고, 소식을 보인다.
+
+- 아래 칸에 할 일을 적고 맡을 에이전트와 쓸 수 있는 곳을 고른 뒤 Enter를 누르면 `.moru/tasks/`에 작업이 생긴다. **적는 것은 맡기는 것이 아니다.**
+- 작업의 [맡기기…]를 누르면 Windows의 확인 창이 할 일, 쓸 수 있는 자리, 도구, 한도, 끝난 뒤에 확인하는 것, 지침을 보인다. 확인한 뒤에만 AI가 켜진다. 그 사이에 계약이 바뀌었으면 시작하지 않는다.
+- 하는 동안 작업, 맡은 이, 상태, 방금 한 말, 쓴 도구, 바뀐 파일, 확인, 시도의 수가 보이고 [멈추기]가 있다. 소식은 0.2초에 한 번까지만 보낸다. 게임은 그동안에도 돈다.
+- 끝나면 왜 그렇게 끝났는지, AI가 짐작으로 정했거나 다르게 했다고 한 것, 기록(`log.jsonl`)을 볼 수 있다. 만든 것은 결과물 목록에 "승인 필요"로 나온다.
+- AI가 물었으면 답을 적고 다시 맡긴다.
+- 한 번에 작업 하나만 한다. 준비된 것을 차례로 모두 하는 것은 터미널의 `moru work`다.
+- 창을 닫으면 하던 것을 멈추고 확인까지 끝낸 뒤에 닫힌다(20초까지).
+- 일하는 AI가 쓰는 MCP 서버는 Studio의 실행 파일이 스스로 한다(`moru-studio mcp …`). `moru.exe`를 따로 찾지 않는다.
 
 ## 게임의 결과는 화면과 상관없다
 
@@ -157,6 +172,7 @@ cargo build --release                      # target/release/moru-studio.exe
 target\release\moru-studio 내게임           # 폴더를 주면 바로 연다
 
 cargo test --release                       # 창 없는 시험
+cargo build --release --example claude     # 시험이 Claude Code 대신 켜는 흉내 프로그램
 node tests/window.mjs                      # 진짜 창을 띄워 처음부터 끝까지 (Node 22 이상, 1분쯤)
 cargo bench --bench preview                # 화면을 보내는 방법 견주기 (5분쯤)
 node benches/long.mjs 35                   # 35분 돌리며 1분마다 적기

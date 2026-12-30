@@ -51,7 +51,7 @@ pub fn name(s: &str) -> Result<&str, String> {
 }
 
 /// 프로젝트 폴더에서 시작하는 경로를 이름들로 나눈다. 파일 시스템에는 묻지 않는다
-fn parts(s: &str) -> Result<Vec<&str>, String> {
+pub(crate) fn parts(s: &str) -> Result<Vec<&str>, String> {
     let shown: String = s.chars().take(80).collect();
     let no = |why: &str| Err(format!("`{}`: {why}", shown.escape_debug()));
     if s.chars().count() > PATH {
@@ -83,6 +83,10 @@ impl Fence {
         } else {
             Err(format!("{}: 폴더가 아님", dir.display()))
         }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// 링크를 모두 따라간 위치가 프로젝트 안이면 그 위치
@@ -220,11 +224,28 @@ pub fn replace(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(std::io::Error::other("같은 이름의 폴더가 있음"));
     }
     let tmp = spare(to);
-    let made = fill(&tmp, bytes).and_then(|_| fs::rename(&tmp, to));
+    let made = fill(&tmp, bytes).and_then(|_| swap(&tmp, to));
     if made.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     made
+}
+
+/// 이름을 바꿔 끼운다. Windows 는 다른 프로그램(백신, Studio, 조율자)이 그 파일을 읽는 동안에는 거절한다.
+/// 바쁠 때 0.6초까지 붙들고 있는 것을 보았으므로 1.5초까지 다시 해 본다
+fn swap(tmp: &Path, to: &Path) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    let (began, mut wait) = (Instant::now(), 2);
+    loop {
+        match fs::rename(tmp, to) {
+            // 5: 액세스 거부, 32: 다른 프로그램이 쓰는 중
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) && began.elapsed() < Duration::from_millis(1500) && !fs::metadata(to).is_ok_and(|m| m.permissions().readonly()) => {
+                std::thread::sleep(Duration::from_millis(wait));
+                wait = (wait * 2).min(50);
+            }
+            r => return r,
+        }
+    }
 }
 
 /// 옆에 잠시 둘 이름. 같은 이름을 둘이 쓰지 않는다
@@ -242,6 +263,31 @@ fn fill(at: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 다른 프로그램이 잠깐 붙들고 있는 파일도 바꿔 끼운다. 놓지 않으면 옛것을 그대로 두고 그렇다고 말한다
+    #[cfg(windows)]
+    #[test]
+    fn a_file_being_read_can_still_be_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("moru-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let at = d.join("a.json");
+        fs::write(&at, "옛것").unwrap();
+        // 1: 읽는 것만 함께 하겠다는 것. 이름을 바꾸는 것은 막힌다
+        let hold = || fs::OpenOptions::new().read(true).share_mode(1).open(&at).unwrap();
+        let held = hold();
+        assert!(replace(&at, "새것".as_bytes()).is_err());
+        assert_eq!((fs::read_to_string(&at).unwrap().as_str(), fs::read_dir(&d).unwrap().count()), ("옛것", 1));
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(held);
+        });
+        replace(&at, "새것".as_bytes()).unwrap();
+        t.join().unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), "새것");
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     /// 이미 있는 이름에는 쓰지 않고, 여럿이 함께 차지하려 해도 하나만 된다.
     #[test]

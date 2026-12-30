@@ -34,5 +34,9 @@
 | [0030](0030-raw-frames-on-request.md) | 미리보기는 날 점을 화면이 청할 때마다 한 장씩 건넨다 | 측정에 근거한 기술 판단 |
 | [0031](0031-the-page-only-asks.md) | 웹 화면은 청하기만 한다: 경로도 승인도 넘기지 못한다 | 지시에 따른 기술 판단 |
 | [0032](0032-approval-through-a-native-window.md) | Studio의 승인은 Windows의 확인 창에서만 나온다 (0031을 고침) | 지시에 따른 기술 판단 |
+| [0033](0033-work-lives-in-dot-moru.md) | 정의와 작업은 `.moru/`에 있고, 계획은 따로 적지 않는다 | 지시에 따른 기술 판단 |
+| [0034](0034-compare-the-files-themselves.md) | 무엇이 바뀌었는지는 git이 아니라 파일을 직접 견주어 안다 | 지시에 따른 기술 판단 |
+| [0035](0035-a-person-leaves-a-mark.md) | 사람이 한 일은 프로젝트 밖에 표를 남긴다 | 기술 판단 |
+| [0036](0036-runtime-gets-an-order.md) | 실행기는 지시만 받고, Claude Code는 좁혀서 켠다 | 지시와 직접 돌려 본 것에 근거한 기술 판단 |
 
 뒤집을 때는 지우지 않고 새 번호로 적고, 옛 기록에 그 번호를 단다.

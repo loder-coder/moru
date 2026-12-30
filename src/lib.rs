@@ -39,6 +39,7 @@ pub mod vc;
 pub mod view;
 pub mod vm;
 pub mod watch;
+pub mod work;
 
 #[cfg(test)]
 mod tests;

@@ -64,7 +64,10 @@ struct Client {
 
 impl Client {
     fn new(dir: &Temp, modern: bool) -> Client {
-        let mut child = Command::new(exe()).arg("mcp").arg(&dir.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        Client::with(dir, modern, &[])
+    }
+    fn with(dir: &Temp, modern: bool, more: &[&str]) -> Client {
+        let mut child = Command::new(exe()).arg("mcp").arg(&dir.0).args(more).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let (send, from) = channel();
         let out = BufReader::new(child.stdout.take().unwrap());
         std::thread::spawn(move || out.lines().for_each(|l| drop(send.send(l.unwrap()))));
@@ -804,5 +807,34 @@ fn a_person_and_an_ai_talk_through_notes() {
     assert!(ok, "{said:?}");
     assert!(dir.0.join(".moru/candidates/hero/A.png").exists() && std::fs::read(dir.0.join("art/hero.png")).unwrap() == paint(200), "후보가 art/ 에 들어감");
     assert!(grants() == before, "MCP 로 승인 기록이 바뀜");
+    c.close();
+}
+
+/// 작업을 맡은 AI 에게는 허락한 도구만 보이고, 허락한 자리에만 쓴다
+#[test]
+fn a_worker_gets_only_its_tools_and_places() {
+    let dir = Temp::new("worker");
+    let mut c = Client::with(&dir, true, &["--only", "game_start,game_step,game_save_trace,art_import", "--writes", "proof/play/mine-*.trace", "--writes", "art/coin.png"]);
+    let v = c.ask("tools/list", json!({}));
+    let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["game_start", "game_step", "game_save_trace", "art_import"]);
+    for no in ["check", "candidate_add", "note_answer", "guide"] {
+        assert_eq!(c.code("tools/call", json!({ "name": no, "arguments": {} })), -32602, "{no}");
+    }
+    c.good("game_start", json!({}));
+    c.good("game_step", json!({ "input": "Start*1, _*5" }));
+    assert!(c.bad("game_save_trace", json!({ "name": "other" })).contains("쓰기 범위 밖"));
+    assert!(c.bad("game_save_trace", json!({ "name": "mine-1", "note": "본 것" })).contains("report.json"));
+    c.good("game_save_trace", json!({ "name": "mine-1" }));
+    std::fs::create_dir_all(dir.0.join("raw")).unwrap();
+    let paint = moru::picture::write(&moru::snap::Img { w: 8, h: 8, px: (0..64).map(|i| if i % 9 == 0 { [0, 0, 255, 255] } else { [90, 0, 0, 255] }).collect() });
+    std::fs::write(dir.0.join("raw/a.png"), paint).unwrap();
+    let import = |name: &str| json!({ "file": "raw/a.png", "name": name, "size": "8x8", "key": "none" });
+    assert!(c.bad("art_import", import("hero")).contains("쓰기 범위 밖"));
+    let mut hidden = import("coin");
+    hidden["candidate"] = "coin".into();
+    assert!(c.bad("art_import", hidden).contains("후보"));
+    assert!(c.tool("art_import", import("coin")).0);
+    assert!(dir.0.join("art/coin.png").exists() && !dir.0.join("art/hero.png").exists() && !dir.0.join(".moru/candidates").exists() && !dir.0.join("proof/play/other.trace").exists());
     c.close();
 }

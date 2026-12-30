@@ -9,6 +9,7 @@
 //! book     결과물 대장, 사람의 답, 후보를 화면에 보일 꼴로
 //! looking  멈추고 살펴보기: 게임의 한 순간, 상자, 주석
 //! hearing  소리 하나를 들려주기
+//! crew     AI 에게 맡기는 작업: 목록, 맡기기 전에 보일 글, 하는 동안의 소식
 //! desk     모두를 묶는다: 열기, 실행, 중지, 승인, 그리고 지금의 상태
 //!
 //! 창과 단추를 잇는 것은 main.rs 이고, 엔진은 moru 라이브러리다. 엔진은 Studio 를 모른다.
@@ -17,6 +18,7 @@ pub mod answers;
 pub mod book;
 pub mod confirm;
 pub mod consent;
+pub mod crew;
 pub mod desk;
 pub mod folder;
 pub mod hearing;

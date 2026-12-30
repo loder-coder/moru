@@ -3,6 +3,7 @@
 
 import { $, answered, cover, invoke, put } from './page.js'
 import { answers } from './answers.js'
+import { crew, news, speak } from './crew.js'
 import { pairs } from './pair.js'
 import { still } from './still.js'
 import { things } from './things.js'
@@ -25,7 +26,7 @@ function show(s) {
   canvas.hidden = !project
   files(project?.files ?? [])
   if (project?.dir !== was.project?.dir) shut()
-  for (const part of [answers, things, pairs, said, still]) part(s)
+  for (const part of [answers, things, pairs, said, still, crew]) part(s)
   answered(s.answer)
 
   const on = run.is === 'on', looking = run.is === 'still'
@@ -246,7 +247,7 @@ $('stop').onclick = () => invoke('stop')
 $('close').onclick = shut
 addEventListener('contextmenu', e => { if (!e.target.closest('textarea, input, pre, .read, #said, #notes, #dir, #words')) e.preventDefault() })
 
-// ---- 대화: 아직 AI 가 없으므로 적은 말을 그대로 보여 주기만 한다
+// ---- 적는 자리: 새 작업이나, 작업에 덧붙이는 말 (crew.js)
 
 $('say').addEventListener('keydown', e => {
   // 한글을 조합하는 중의 Enter 는 글자를 끝맺는 것이지 보내는 것이 아니다
@@ -254,13 +255,15 @@ $('say').addEventListener('keydown', e => {
   e.preventDefault()
   const text = $('say').value.trim()
   if (!text) return
-  const li = document.createElement('li')
-  li.textContent = text
-  $('said').append(li)
-  li.scrollIntoView()
+  // 적히지 않았으면 쓴 글을 돌려준다
   $('say').value = ''
+  speak(text).catch(e => {
+    put('talk-answer', String(e), 'bad')
+    if (!$('say').value) $('say').value = text
+  })
 })
 
 await window.__TAURI__.event.listen('state', e => show(e.payload))
+await window.__TAURI__.event.listen('live', e => news(e.payload))
 show(await invoke('state'))
 watch()

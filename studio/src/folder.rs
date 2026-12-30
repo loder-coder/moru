@@ -6,15 +6,19 @@
 //! 확인 창을 지난 뒤 엔진의 승인 함수가 `spec.lock` 과 대장에), 그리고 [검수하기] 를 눌렀을 때 `moru check` 와 같은 기록이다.
 
 use crate::consent::{self, Asked, Target};
+use crate::crew::{Crew, Runtime};
 use moru::approval::Proposal;
 use moru::fence::Fence;
 use moru::project::{self, verify, Level, Project};
 use moru::registry::{self, Found, Input};
 use moru::review::{self, Answer, Review};
+use moru::work::contract::{AGENTS, POLICY, TASKS};
 use moru::{candidates, ledger};
 use serde_json::{json, Value};
 use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// 보여 줄 글 하나의 크기
@@ -82,6 +86,18 @@ impl Folder {
         let list = |d: &str| self.list(d, "").unwrap_or_default();
         let sets = list(candidates::FOLDER).into_iter().flat_map(|d| list(&d));
         self.seen([ledger::FILE.to_string()].into_iter().chain(list(review::FOLDER)).chain(sets).chain(list("design")).chain(list("proof/play")))
+    }
+
+    /// 작업의 처지를 다시 셈해야 하는 파일들
+    pub fn staff(&self) -> Stamp {
+        let list = |d: &str| self.list(d, "").unwrap_or_default();
+        let inside = [AGENTS, TASKS].into_iter().flat_map(list).collect::<Vec<_>>();
+        self.seen([POLICY.to_string()].into_iter().chain(inside.iter().flat_map(|d| list(d))))
+    }
+
+    pub fn crew(&self, p: Option<&Project>, runtime: &Runtime) -> Result<Arc<Crew>, String> {
+        let made = catch_unwind(AssertUnwindSafe(|| Crew::of(&self.dir, &self.fence, p, runtime)));
+        made.unwrap_or(Err("작업을 셈하다가 엔진 안에서 문제가 생겼습니다".into())).map(Arc::new)
     }
 
     fn seen(&self, all: impl Iterator<Item = String>) -> Stamp {

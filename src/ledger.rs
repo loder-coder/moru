@@ -4,13 +4,14 @@
 //! 있는지로 안다. 그래서 옛 내용으로 돌아가면 옛 승인이 되살아난다. 명세만은 `spec.lock` 이 정하고 여기는 언제였는지만 적는다.
 
 use crate::fence::Fence;
+use crate::sha::sha256;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const FOLDER: &str = ".moru";
 pub const FILE: &str = ".moru/artifacts.json";
-const BUSY: &str = ".moru/artifacts.busy";
+pub const BUSY: &str = ".moru/artifacts.busy";
 const MOST: u64 = 32 << 20;
 
 /// 사람이 한 번 승인한 것
@@ -109,6 +110,42 @@ pub fn edit<T>(f: &Fence, change: impl FnOnce(&mut Ledger) -> Result<T, String>)
         }
         Ok(out)
     })
+}
+
+// ---- 사람이 한 일의 표
+//
+// AI 가 일하는 동안에도 사람은 승인하고 거절한다. 그때 `spec.lock` 이나 `.moru/` 가 바뀐 것이 사람이 한 일인지 AI 가 파일을 고친 것인지
+// 파일만 보아서는 알 수 없다. 그래서 사람의 확인을 지난 함수들이 "이 파일을 이 내용으로"라는 표를 프로젝트 밖에 남긴다.
+// AI 에게 준 도구는 프로젝트 밖에 쓰지 못한다. 셸을 가진 프로그램이 흉내 내는 것은 막지 못한다 (docs/SECURITY_MODEL.md)
+
+fn mark(f: &Fence, path: &str, hash: &str) -> std::path::PathBuf {
+    let name = sha256(serde_json::to_string(&(f.root(), path, hash)).unwrap().as_bytes());
+    std::env::temp_dir().join("moru-by-person").join(name.trim_start_matches("sha256:"))
+}
+
+/// 사람이 엔진을 통해 `path` 를 이 내용으로 바꾼다. 쓰기 바로 전에 부른다. 표를 남기지 못해도 하던 일은 한다 (일하는 AI 가 없으면 쓰이지 않는다)
+pub fn by_person(f: &Fence, path: &str, bytes: &[u8]) {
+    let at = mark(f, path, &sha256(bytes));
+    let _ = std::fs::create_dir_all(at.parent().unwrap()).and_then(|_| std::fs::write(at, b""));
+}
+
+/// 이 내용은 `since` 뒤에 사람이 적은 것인가
+pub fn was_person(f: &Fence, path: &str, hash: &str, since: SystemTime) -> bool {
+    // 파일 시스템의 시각은 조금 거칠다
+    std::fs::metadata(mark(f, path, hash)).and_then(|m| m.modified()).is_ok_and(|t| t + Duration::from_secs(2) >= since)
+}
+
+/// 하루 지난 표를 치운다
+pub fn forget_marks() {
+    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > Duration::from_secs(86_400)));
+    for e in std::fs::read_dir(std::env::temp_dir().join("moru-by-person")).into_iter().flatten().flatten().filter(old) {
+        let _ = std::fs::remove_file(e.path());
+    }
+}
+
+/// 승인 기록 하나의 표. 대장은 엔진도 적으므로 파일이 아니라 승인마다 표를 남긴다
+pub fn yes_mark(name: &str, y: &Yes) -> (String, Vec<u8>) {
+    (format!("{FILE}#{name}"), serde_json::to_vec(y).unwrap())
 }
 
 /// 지금 (UTC): 2026-12-29T14:08:25Z

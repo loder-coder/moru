@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 const DESIGN: &str = "design";
 const PLAYS: &str = "proof/play";
-const PALETTE: &str = "design/palette.json";
+pub const PALETTE: &str = "design/palette.json";
 const MOST: u64 = 16 << 20;
 
 /// 종류와 사람에게 말할 이름
@@ -46,6 +46,23 @@ pub const KINDS: [(&str, &str); 13] = [
 /// 사람이 보거나 듣고 정해야 하는 종류. 코드와 플레이 기록은 기계의 검수로 충분하다
 pub fn judged(kind: &str) -> bool {
     !matches!(kind, "code" | "playtest")
+}
+
+/// 이 종류의 결과물이 있을 수 있는 폴더들. 대장이 자리에서 종류를 셈하는 것(`kind_of`, `kind_of_file`)과 짝이다
+pub fn places(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "gdd" | "art-bible" => &["design/"],
+        "palette" => &["design/", "src/"],
+        "spec" => &["spec/"],
+        "sprite" => &["art/", "src/"],
+        "playtest" => &["proof/play/"],
+        _ => &["src/"],
+    }
+}
+
+/// `moru check` 를 다 해야 통과했는지 알 수 있는 종류
+pub fn proven(kind: &str) -> bool {
+    matches!(kind, "map" | "code" | "vfx" | "spec" | "playtest")
 }
 
 /// 셈에 들어가는 것 전부
@@ -144,6 +161,10 @@ pub struct Shelf {
     pub states: BTreeMap<String, State>,
     rings: Vec<Vec<String>>,
 }
+
+/// `kind_of` 를 말로. 맡은 AI 가 무엇을 만들어도 되는지 알게 한다
+pub const WORDS: &str =
+    "src/ 의 선언은 sprite, map, music, palette 가 저마다 그 종류이고, sound 와 mixer 는 sound, anim 은 animation, tiles 는 tileset, draw 는 vfx, system 과 start 와 tick 과 game 은 code 다";
 
 fn kind_of(p: &Piece) -> Option<&'static str> {
     Some(match p.word {
@@ -440,7 +461,7 @@ fn within(n: usize) -> Result<(), String> {
     }
 }
 
-fn palette(f: &Fence) -> Result<BTreeSet<[u8; 3]>, String> {
+pub(crate) fn palette(f: &Fence) -> Result<BTreeSet<[u8; 3]>, String> {
     let mut v = BTreeSet::new();
     colors(&serde_json::from_str(&f.text(PALETTE, MOST)?).map_err(|e| format!("{PALETTE} 를 읽을 수 없음: {e}"))?, &mut v);
     if v.is_empty() {
@@ -454,7 +475,7 @@ fn outside(img: &Img, only: &BTreeSet<[u8; 3]>) -> usize {
 }
 
 /// 플레이 기록을 지금의 코드에서 다시 돌린다: 닿은 목표들
-fn replay(p: &Project, f: &Fence, path: &str) -> Result<Vec<String>, String> {
+pub(crate) fn replay(p: &Project, f: &Fence, path: &str) -> Result<Vec<String>, String> {
     let text = f.text(path, MOST)?;
     let (seed, rest) = text.split_once('\n').ok_or("기록의 꼴이 아님")?;
     let seed = seed.strip_prefix("seed ").and_then(|s| s.trim().parse().ok()).ok_or("첫 줄에 seed 가 없음")?;
@@ -632,11 +653,15 @@ impl Ask {
         if let Some(why) = now.why.first() {
             return Err(why.clone());
         }
-        ledger::edit(&Fence::new(&self.dir)?, |l| {
+        let f = Fence::new(&self.dir)?;
+        ledger::edit(&f, |l| {
             let versions: BTreeMap<String, u64> = l.iter().map(|(n, e)| (n.clone(), e.version)).collect();
             let e = l.get_mut(&self.name).filter(|e| e.hash == self.thing.hash && e.version == self.version).ok_or("확인하는 동안 대장이 바뀜. 승인하지 않음")?;
             e.needs = needs(&self.thing, &versions);
-            e.approved.push(Yes { hash: self.thing.hash.clone(), version: Some(self.version), at: ledger::now(), via: via.into(), after, files: BTreeMap::new() });
+            let yes = Yes { hash: self.thing.hash.clone(), version: Some(self.version), at: ledger::now(), via: via.into(), after, files: BTreeMap::new() };
+            let (path, bytes) = ledger::yes_mark(&self.name, &yes);
+            ledger::by_person(&f, &path, &bytes);
+            e.approved.push(yes);
             Ok(())
         })?;
         let (_, shelf) = read()?;

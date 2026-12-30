@@ -2,10 +2,11 @@
 //!
 //! 세 가지를 섞지 않는다. `run` 은 지금 돌려 본 것이고, `check` 는 기계가 증명하고 확인한 것이며,
 //! `approval` 은 사람이 명세를 승인했는가다. 돌아간다고 증명된 것이 아니고, 증명됐다고 승인된 것이 아니다.
-//! `book` 은 결과물마다의 검수와 승인이다. 거기서도 둘은 따로 답한다.
+//! `book` 은 결과물마다의 검수와 승인이다. 거기서도 둘은 따로 답한다. `crew` 는 AI 에게 맡긴 작업이고, 끝났다고 승인된 것이 아니다.
 
 use crate::book::{Book, Full};
 use crate::consent::{self, Asked, Letter, Subject};
+use crate::crew::{self, Crew, Job, Runtime};
 use crate::folder::{Checked, Folder, Stamp};
 use crate::hearing::Ears;
 use crate::looking::{self, Said as Words, Still};
@@ -17,6 +18,7 @@ use moru::review::{self, Answer, Moment, Review};
 use moru::session::{Session, Setup};
 use moru::view::{view, View};
 use moru::vm::Input;
+use moru::work::runtime::AgentRuntime;
 use moru::{art, candidates, ledger, past};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -33,6 +35,8 @@ struct Said {
     good: bool,
     /// "승인했습니다". 명세가 다시 바뀌면 거짓이 되므로 지운다
     approved: bool,
+    /// 작업에 대한 말인가. 대화 자리에 보인다
+    work: bool,
     text: String,
 }
 
@@ -65,6 +69,11 @@ struct Now {
     still: Option<Still>,
     /// 이번에 들려준 소리들의 해시
     heard: HashSet<String>,
+    /// 작업들. 정의나 작업을 읽을 수 없으면 까닭
+    crew: Option<Result<Arc<Crew>, String>>,
+    runtime: Runtime,
+    /// 지금 하는 일의 소식. 없으면 null
+    live: Value,
     /// 열지 못한 까닭
     trouble: Option<String>,
 }
@@ -75,17 +84,36 @@ impl Now {
     }
     fn json(&self) -> Value {
         let project = self.folder.as_ref().map(|f| json!({ "name": f.name(), "dir": f.dir.display().to_string(), "files": self.files }));
-        let answer = self.answer.as_ref().map(|a| json!({ "good": a.good, "said": a.text }));
+        let answer = self.answer.as_ref().map(|a| {
+            let mut o = json!({ "good": a.good, "said": a.text });
+            if a.work {
+                o["work"] = true.into();
+            }
+            o
+        });
         let mut book = match &self.book {
             None => json!({ "loading": self.folder.is_some() }),
             Some(Ok(b)) => b.view.clone(),
             Some(Err(e)) => json!({ "trouble": e }),
         };
         book["busy"] = self.busy.into();
-        json!({ "project": project, "run": self.run, "stale": self.stale, "unsaved": self.unsaved, "check": self.check, "approval": self.approval, "answer": answer, "book": book, "trouble": self.trouble })
+        let mut crew = match &self.crew {
+            None => json!({}),
+            Some(Ok(c)) => c.view.clone(),
+            Some(Err(e)) => json!({ "trouble": e }),
+        };
+        crew["runtime"] = match &self.runtime {
+            None => Value::Null,
+            Some(Ok(r)) => json!(r),
+            Some(Err(e)) => json!({ "trouble": e }),
+        };
+        json!({ "project": project, "run": self.run, "stale": self.stale, "unsaved": self.unsaved, "check": self.check, "approval": self.approval, "answer": answer, "book": book, "crew": crew, "live": self.live, "trouble": self.trouble })
     }
-    /// 화면이 보고 있던 이름표가 가리키는 것. 검수하는 동안에는 아무것도 가리키지 못한다
+    /// 화면이 보고 있던 이름표가 가리키는 것. 검수하는 동안에는 작업 말고는 아무것도 가리키지 못한다
     fn subject(&self, id: &str) -> Result<Subject, String> {
+        if let Some(s) = self.crew.as_ref().and_then(|c| c.as_ref().ok()?.asks.get(id)) {
+            return Ok(s.clone());
+        }
         if self.check.is_null() {
             return Err("지금은 답할 수 없습니다: 검수가 끝나지 않았습니다".into());
         }
@@ -114,8 +142,13 @@ impl Now {
 /// 상태와, 그것이 바뀔 때마다 알리는 곳
 struct Board {
     now: Mutex<Now>,
-    tell: Box<dyn Fn(Value) + Send + Sync>,
+    tell: Box<Tell>,
+    /// 작업을 맡는 이. 시험에서는 가짜다
+    runtime: Arc<dyn AgentRuntime>,
 }
+
+/// 알림의 이름과 내용: `state` 는 상태 전부이고, `live` 는 하는 일의 소식만이다
+type Tell = dyn Fn(&'static str, Value) + Send + Sync;
 
 impl Board {
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -125,8 +158,25 @@ impl Board {
     fn change<T>(&self, f: impl FnOnce(&mut Now) -> T) -> T {
         let mut now = self.now();
         let out = f(&mut now);
-        (self.tell)(now.json());
+        (self.tell)("state", now.json());
         out
+    }
+    /// 하는 일의 소식. 자주 오므로 상태 전부를 다시 보내지 않는다
+    fn news(&self, turn: u64, v: Value) {
+        let mut now = self.now();
+        if now.turn == turn {
+            now.live = v;
+            (self.tell)("live", now.live.clone());
+        }
+    }
+    /// 실행기를 쓸 수 있는지 다시 본다. 답을 기다리지 않는다
+    fn look(self: &Arc<Board>) {
+        self.change(|n| n.runtime = None);
+        let board = self.clone();
+        std::thread::spawn(move || {
+            let r = board.runtime.available();
+            board.change(|n| n.runtime = Some(r));
+        });
     }
 }
 
@@ -138,12 +188,14 @@ pub struct Desk {
     /// 확인 창은 한 번에 하나만 띄운다
     asking: Mutex<()>,
     ears: Mutex<Ears>,
+    job: Mutex<Option<Job>>,
     sound: bool,
 }
 
 impl Desk {
     /// `tell` 안에서 이 책상을 다시 부르면 안 된다
-    pub fn new(sound: bool, tell: impl Fn(Value) + Send + Sync + 'static) -> Desk {
+    /// `runtime` 은 부르는 쪽이 고른다. 시험이 모르는 사이에 이 컴퓨터의 Claude Code 를 켜지 않게 한다
+    pub fn new(sound: bool, runtime: Arc<dyn AgentRuntime>, tell: impl Fn(&'static str, Value) + Send + Sync + 'static) -> Desk {
         let now = Now {
             folder: None,
             turn: 0,
@@ -163,9 +215,13 @@ impl Desk {
             full: None,
             still: None,
             heard: HashSet::new(),
+            crew: None,
+            runtime: None,
+            live: Value::Null,
             trouble: None,
         };
-        Desk { preview: Arc::default(), board: Arc::new(Board { now: Mutex::new(now), tell: Box::new(tell) }), one: Mutex::new(()), asking: Mutex::new(()), ears: Mutex::default(), sound }
+        let board = Arc::new(Board { now: Mutex::new(now), tell: Box::new(tell), runtime });
+        Desk { preview: Arc::default(), board, one: Mutex::new(()), asking: Mutex::new(()), ears: Mutex::default(), job: Mutex::default(), sound }
     }
 
     pub fn state(&self) -> Value {
@@ -185,7 +241,7 @@ impl Desk {
     /// 프로젝트를 연다. 열지 못하면 열려 있던 것은 그대로다
     pub fn open(&self, dir: &Path) -> Result<(), String> {
         let _one = self.one();
-        let folder = match Folder::open(dir) {
+        let folder = match self.free().and_then(|_| Folder::open(dir)) {
             Ok(f) => Arc::new(f),
             Err(e) => {
                 self.board.change(|n| n.trouble = Some(e.clone()));
@@ -197,6 +253,7 @@ impl Desk {
             (n.folder, n.files, n.turn) = (Some(folder.clone()), folder.files().unwrap_or_default(), n.turn + 1);
             (n.run, n.stale, n.unsaved, n.answer, n.trouble) = (Now::off(), false, None, None, None);
             (n.book, n.busy, n.full, n.still, n.heard) = (None, false, None, None, HashSet::new());
+            (n.crew, n.runtime) = (None, None);
             n.checking();
             n.turn
         });
@@ -260,12 +317,19 @@ impl Desk {
         if let Some(why) = subject.why() {
             return Err(why);
         }
+        let work = matches!(subject, Subject::Work(_));
+        if work {
+            self.free()?;
+        }
         self.board.change(|n| n.answer = None);
         let done = confirm(&subject.letter(&|h| heard.contains(h))).and_then(|yes| {
+            let not = if work { "맡기지 않았습니다" } else { "승인하지 않았습니다" };
             if !yes {
-                Err("승인하지 않았습니다".into())
+                Err(not.into())
             } else if self.board.now().turn != turn {
-                Err("확인하는 동안 다른 프로젝트를 열어서 승인하지 않았습니다".into())
+                Err(format!("확인하는 동안 다른 프로젝트를 열어서 {not}"))
+            } else if let Subject::Work(p) = &subject {
+                self.hire(p, turn)
             } else {
                 subject.accept("studio")
             }
@@ -274,8 +338,8 @@ impl Desk {
         self.board.change(|n| {
             if n.turn == turn {
                 n.answer = Some(match done {
-                    Ok(text) => Said { good: true, approved: spec, text },
-                    Err(e) => Said { good: false, approved: false, text: e },
+                    Ok(text) => Said { good: true, approved: spec, work, text },
+                    Err(e) => Said { good: false, approved: false, work, text: e },
                 });
             }
         });
@@ -295,7 +359,7 @@ impl Desk {
 
     fn said(&self, answer: Answer, n: u32) {
         let what = if answer == Answer::Reject { "거절" } else { "수정 요청" };
-        self.board.change(|now| now.answer = Some(Said { good: true, approved: false, text: format!("{what}을 적었습니다 (.moru/reviews/{n}.json)") }));
+        self.board.change(|now| now.answer = Some(Said { good: true, approved: false, work: false, text: format!("{what}을 적었습니다 (.moru/reviews/{n}.json)") }));
     }
 
     // ---- 결과물 대장
@@ -324,14 +388,14 @@ impl Desk {
                     return;
                 }
                 n.busy = false;
-                let bad = |text| Some(Said { good: false, approved: false, text });
+                let bad = |text| Some(Said { good: false, approved: false, work: false, text });
                 n.answer = match done {
                     Err(e) => bad(e),
                     Ok((input, found, ok)) => {
                         let faults = found.values().filter(|r| r.is_err()).count();
                         n.full = Some((input, found));
                         match (ok, faults) {
-                            (true, 0) => Some(Said { good: true, approved: false, text: "전체 검수를 마쳤습니다. 통과는 승인이 아닙니다".into() }),
+                            (true, 0) => Some(Said { good: true, approved: false, work: false, text: "전체 검수를 마쳤습니다. 통과는 승인이 아닙니다".into() }),
                             (true, k) => bad(format!("전체 검수를 마쳤습니다. 결과물 {k}개가 통과하지 못했습니다")),
                             (false, _) => bad("전체 검수를 통과하지 못했습니다. 자세한 것은 proof/REPORT.md 에 있습니다".into()),
                         }
@@ -517,6 +581,73 @@ impl Desk {
         Ok(())
     }
 
+    // ---- 작업
+
+    /// 하는 일이 있으면 까닭과 함께 거절한다
+    fn free(&self) -> Result<(), String> {
+        let job = self.job.lock().unwrap_or_else(|e| e.into_inner());
+        match job.as_ref().filter(|j| !j.over()) {
+            Some(_) => Err("AI가 하던 작업이 끝나거나 멈춘 뒤에 하세요".into()),
+            None => Ok(()),
+        }
+    }
+
+    /// 확인 창에 보인 바로 그 작업을 시작한다
+    fn hire(&self, p: &crew::Plan, turn: u64) -> Result<String, String> {
+        self.free()?;
+        let (board, last) = (self.board.clone(), self.board.clone());
+        let folder = self.board.now().folder()?;
+        let over = move |done: Result<(), String>| {
+            // 끝난 모습을 먼저 셈하고 한 번에 바꾼다. 아니면 끝난 작업이 잠깐 도는 것처럼 보인다
+            let runtime = last.now().runtime.clone();
+            let crew = folder.crew(folder.load().ok().as_ref(), &runtime);
+            last.change(|n| {
+                if n.turn == turn {
+                    (n.live, n.crew) = (Value::Null, Some(crew));
+                    n.answer = done.err().map(|text| Said { good: false, approved: false, work: true, text });
+                }
+            });
+        };
+        *self.job.lock().unwrap_or_else(|e| e.into_inner()) = Some(Job::start(p, self.board.runtime.clone(), move |v| board.news(turn, v), over));
+        Ok(format!("{}번 작업을 맡겼습니다", p.task()))
+    }
+
+    /// 하던 작업을 멈춘다. AI 를 끄고 바뀐 파일을 확인하는 것까지 조율자가 하고, 끝나면 상태가 바뀐다
+    pub fn cancel(&self) {
+        if let Some(j) = self.job.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            j.stop();
+        }
+    }
+
+    /// 작업을 적는다. 맡기지는 않는다
+    pub fn task(&self, agent: &str, goal: &str, writes: &str) -> Result<u32, String> {
+        crew::create(self.board.now().folder()?.fence(), agent, goal, writes)
+    }
+
+    /// 물어본 것의 답이나 덧붙일 말. 다음 시도에 간다
+    pub fn tell(&self, task: u32, say: &str) -> Result<(), String> {
+        moru::work::coordinator::say(self.board.now().folder()?.fence(), task, say)
+    }
+
+    /// 시도 하나의 기록
+    pub fn log(&self, run: &str) -> Result<Value, String> {
+        crew::log(self.board.now().folder()?.fence(), run)
+    }
+
+    /// 그동안 설치하거나 로그인했을 수 있으므로 실행기를 다시 찾는다
+    pub fn look(&self) {
+        self.board.look();
+    }
+
+    /// 창을 닫을 때: 게임을 멈추고, 하던 작업을 멈추고 확인이 끝나기를 기다린다
+    pub fn leave(&self) {
+        self.stop();
+        let job = self.job.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(j) = job {
+            j.leave();
+        }
+    }
+
     pub fn press(&self, order: u64, keys: u16, mouse: (i32, i32)) {
         if let Some(p) = &self.board.now().play {
             p.press(order, keys, mouse);
@@ -541,6 +672,7 @@ impl Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         self.halt();
+        self.cancel();
         self.board.now().turn += 1;
     }
 }
@@ -556,8 +688,8 @@ fn moment(folder: &Folder, k: u32) -> Result<Moment, String> {
 }
 
 /// 연 프로젝트를 돌보는 줄기: 파일이 바뀔 때마다 다시 검수한다. 다른 프로젝트를 열면 끝난다
-fn attend(board: &Board, preview: &Preview, folder: &Folder, turn: u64) {
-    let (mut seen, mut read) = (None, None);
+fn attend(board: &Arc<Board>, preview: &Preview, folder: &Folder, turn: u64) {
+    let (mut seen, mut read, mut staff) = (None, None, None);
     let mut shelf = Shelf::default();
     let mut source: Option<Project> = None;
     while board.now().turn == turn {
@@ -615,6 +747,23 @@ fn attend(board: &Board, preview: &Preview, folder: &Folder, turn: u64) {
                 }
             });
             read = Some(now);
+        }
+        // 작업은 소스와 대장과 답이 바뀌어도 처지가 달라진다
+        let runtime = board.now().runtime.clone();
+        let now = (seen.clone(), folder.book(), folder.staff(), runtime.clone());
+        if staff.as_ref() != Some(&now) {
+            let made = folder.crew(source.as_ref(), &runtime);
+            let any = made.as_ref().is_ok_and(|c| c.view["agents"].as_array().is_some_and(|a| !a.is_empty()));
+            board.change(|n| {
+                if n.turn == turn {
+                    n.crew = Some(made);
+                }
+            });
+            // 맡을 이가 있는 프로젝트를 처음 열었을 때만 실행기를 찾는다
+            if any && staff.is_none() && runtime.is_none() {
+                board.look();
+            }
+            staff = Some(now);
         }
         std::thread::sleep(LOOK);
     }

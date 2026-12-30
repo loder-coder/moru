@@ -1,5 +1,7 @@
 //! moru: AI가 쓰고, 기계가 검수하고, 사람은 의도만 확인하는 2D 게임 언어.
 
+mod working;
+
 use fence::Fence;
 use moru::*;
 use project::{Level, Lock, Project};
@@ -7,6 +9,7 @@ use serde_json::json;
 use session::{Session, Setup};
 use std::path::{Path, PathBuf};
 use std::process::exit;
+use work::scope::Pattern;
 
 const USAGE: &str = "\
 moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
@@ -32,6 +35,15 @@ moru — AI가 쓰고 기계가 검수하는 2D 게임 언어
         --answer 3.1 --say \"…\"  고친 뒤의 답. 닫는 것은 사람이 한다
   moru candidate <파일> --of art/hero.png [-o 이름] [--say \"…\"]
                                그림이나 소스를 후보로 둔다. 게임에는 섞이지 않는다
+  moru agents [폴더]           .moru/agents/ 의 에이전트 정의: 무엇을 만들고 어디에 쓸 수 있는가
+  moru tasks [폴더]            작업과 그 상태. --json 으로 AI용 출력
+        --agent <id> --goal \"할 일\" [--writes art/coin.png] [--reads 경로] [--after 1,2] [--approve sprite]
+                               작업을 적는다 (맡기지는 않는다)
+        --log 12-1             12번 작업 첫 시도의 기록
+        --undo 12-1            그 시도가 바꾼 파일을 되돌린다 (사람이 실행)
+  moru work [폴더]             준비된 작업을 설치된 Claude Code 에 맡기고 결과를 확인한다. Ctrl+C 로 멈춘다
+        --task <n>             이 작업만. 막힌 것도 다시 맡긴다
+        --say \"…\"            물어본 것의 답이나 덧붙일 말   --model <이름>
   moru audit [폴더]            코드를 일부러 망가뜨려 명세의 빈틈 찾기
         --all                  작은 변이까지 모두 보기
         --max <n>              변이 수 상한 (기본 300)
@@ -68,6 +80,17 @@ impl Args {
     fn dir(&self) -> PathBuf {
         PathBuf::from(self.pos.first().map_or(".", |s| s.as_str()))
     }
+    fn all<'a>(&'a self, k: &'a str) -> impl Iterator<Item = &'a str> {
+        self.opt.iter().filter(move |o| o.0 == k).map(|o| o.1.as_str())
+    }
+    fn patterns(&self, k: &str) -> Vec<Pattern> {
+        self.all(k).map(|p| Pattern::new(p).unwrap_or_else(|e| die(&format!("--{k} {e}")))).collect()
+    }
+    /// 작업을 맡은 AI 에게 줄 MCP 서버의 울타리
+    fn limits(&self) -> Option<mcp::Limits> {
+        let only = self.get("only")?.split(',').map(String::from).collect();
+        Some(mcp::Limits { only, writes: self.patterns("writes") })
+    }
     fn num(&self, k: &str, default: i64) -> i64 {
         match self.get(k) {
             None => default,
@@ -92,7 +115,9 @@ fn parse_args(v: impl Iterator<Item = String>) -> Args {
         let value = match k {
             "json" | "fast" | "all" | "replace" | "presets" | "begin" => String::new(),
             "pick" | "close" | "answer" | "say" | "of" | "agent" | "task" | "o" | "input" | "until" | "replay" | "tick" | "seed" | "save" | "set" | "max" | "size" | "colors" | "palette" | "cell"
-            | "key" | "source" | "license" => v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다"))),
+            | "key" | "source" | "license" | "only" | "writes" | "reads" | "goal" | "after" | "approve" | "undo" | "log" | "model" => {
+                v.next().unwrap_or_else(|| die(&format!("{s} 뒤에 값이 필요합니다")))
+            }
             _ => die(&format!("모르는 옵션 {s}\n\n{USAGE}")),
         };
         a.opt.push((k.into(), value));
@@ -178,12 +203,15 @@ fn main() {
         "reviews" => reviews(&a),
         "candidate" => candidate(&a),
         "accept" => accept(&a),
+        "agents" => working::agents(&a),
+        "tasks" => working::tasks(&a),
+        "work" => working::work(&a),
         "artifacts" => artifacts(&a),
         "audit" => run_audit(&a),
         "sim" | "shot" => simulate(&a, cmd == "shot"),
         "sound" if a.has("presets") => presets(&a),
         "sound" => sounds(&a),
-        "mcp" => mcp::serve(a.dir()),
+        "mcp" => mcp::serve(a.dir(), a.limits()),
         "art" => art_command(&a),
         "licenses" => println!("{}\n\n{}\n\n{}", include_str!("../THIRD_PARTY_NOTICES.md"), include_str!("../assets/OFL.txt"), include_str!("../assets/CRATES.txt")),
         "explain" => {
@@ -270,9 +298,9 @@ fn new(a: &Args) {
 }
 
 // AI가 도구로 실행하면 표준 입력이 단말이 아니다. 자물쇠는 아니지만 실수로 승인하는 일은 막는다
-fn only_a_person() {
+fn only_a_person(what: &str) {
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        die("승인은 사람이 터미널 창에서 직접 `moru accept` 를 실행해야 합니다.");
+        die(&format!("`{what}` 는 사람이 터미널 창에서 직접 실행해야 합니다."));
     }
 }
 
@@ -291,7 +319,7 @@ fn shelf(p: &Project) -> registry::Shelf {
 
 /// 결과물 하나를 승인한다. 한꺼번에 승인하는 길은 없다
 fn accept_one(a: &Args) {
-    only_a_person();
+    only_a_person("moru accept");
     let (p, name) = (open(a), a.get("of").unwrap());
     if name == approval::SPEC {
         return accept(a);
@@ -315,7 +343,7 @@ fn accept_one(a: &Args) {
 
 /// 후보 하나를 골라 넣는다
 fn accept_pick(a: &Args) {
-    only_a_person();
+    only_a_person("moru accept");
     let (name, letter) = a.get("pick").unwrap().split_once('/').unwrap_or_else(|| die("--pick hero/A 꼴로 적습니다"));
     let pick = candidates::Pick::of(&a.dir(), name, letter).unwrap_or_else(|e| die(&e));
     if let Some(why) = pick.why.first() {
@@ -334,7 +362,7 @@ fn numbered(s: &str) -> (u32, u32) {
 }
 
 fn close_note(a: &Args) {
-    only_a_person();
+    only_a_person("moru accept");
     let (k, n) = numbered(a.get("close").unwrap());
     let c = review::Close::of(&open(a), k, n).unwrap_or_else(|e| die(&e));
     println!("{}: {}\n답: {}\n\n고쳐진 것을 직접 보았으면 y 를 입력하세요:", c.of, c.note.say, c.note.reply.as_deref().unwrap_or("(아직 없음)"));
@@ -447,7 +475,7 @@ fn artifacts(a: &Args) {
 }
 
 fn accept(a: &Args) {
-    only_a_person();
+    only_a_person("moru accept");
     let ask = approval::Proposal::of(open(a)).unwrap_or_else(|e| die(&e));
     let p = &ask.project;
     match p.lock() {

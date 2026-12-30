@@ -6,4 +6,6 @@ proof/play.save.json
 proof/play/auto/
 # 여럿이 함께 쓰지 않게 잠깐 두는 표시
 .moru/artifacts.busy
+# 작업의 시도마다 남는 기록과 바뀌기 전의 파일. 이 컴퓨터에서만 쓴다
+.moru/runs/
 *.exe
