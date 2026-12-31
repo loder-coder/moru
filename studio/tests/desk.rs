@@ -578,7 +578,7 @@ fn a_person_approves_the_spec_and_both_sides_see_it() {
         assert!(l.body.contains(part), "{part} 가 없음: {}", l.body);
     }
     assert!(l.head.contains("project"));
-    let s = until(&d, "승인된 것이 보이기", |s| s["approval"]["is"] == "approved");
+    let s = until(&d, "승인된 것이 보이기", |s| s["approval"]["is"] == "approved" && s["approval"]["last"].is_object());
     assert_eq!((&s["answer"]["said"], &s["check"]["spec"]["state"], &s["approval"]["can"], &s["approval"]["last"]["via"]), (&json!("승인했습니다"), &json!("승인됨"), &json!(false), &json!("studio")));
     // 터미널이 적는 것과 바이트까지 같다
     let ours = p.lock().unwrap();
@@ -602,8 +602,7 @@ fn a_person_approves_the_spec_and_both_sides_see_it() {
         (&json!("추가"), &json!("t_grows"), &json!([{ "how": "변경", "name": "spec/spec.moru" }]))
     );
     p.accept_in_terminal();
-    let s = until(&d, "터미널의 승인이 보이기", |s| s["approval"]["is"] == "approved");
-    assert_eq!(s["approval"]["last"]["via"], "terminal");
+    until(&d, "터미널의 승인이 보이기", |s| s["approval"]["is"] == "approved" && s["approval"]["last"]["via"] == "terminal");
 }
 
 /// 화면이 보내는 것은 믿지 않는다. 확인하는 사이에 무엇이 바뀌면 승인은 없던 것이 된다
@@ -717,4 +716,21 @@ fn a_letter_cannot_be_dressed_up() {
     // 여러 줄인 시나리오는 모두 들여 쓴다
     let story: Vec<_> = body.lines().skip_while(|l| !l.contains("scenario s")).take_while(|l| !l.is_empty()).collect();
     assert!(story.len() >= 3 && story.iter().all(|l| l.starts_with("        ")), "{story:?}");
+}
+
+/// 승인은 `spec.lock` 이 먼저, 언제 했는지는 그다음에 적힌다. 그 사이에 읽었어도 적히고 나면 화면이 따라간다
+#[test]
+fn the_time_of_approval_shows_up_when_it_is_written() {
+    let p = Place::new();
+    let dir = p.top.join("project");
+    Proposal::of(project::open(&dir).unwrap().ok().unwrap()).unwrap().accept("studio").unwrap();
+    let ledger = p.at(".moru/artifacts.json");
+    let written = fs::read(&ledger).unwrap();
+    fs::remove_file(&ledger).unwrap();
+    let d = p.opened();
+    let s = until(&d, "승인됨", |s| s["approval"]["is"] == "approved" && s["book"]["rows"].is_array());
+    assert!(s["approval"]["last"].is_null(), "{}", s["approval"]);
+    fs::write(&ledger, written).unwrap();
+    let s = until(&d, "언제 승인했는지", |s| s["approval"]["last"]["via"] == "studio");
+    assert_eq!((&s["approval"]["is"], &s["approval"]["files"], &s["approval"]["trouble"]), (&json!("approved"), &json!([]), &json!(null)));
 }

@@ -298,7 +298,8 @@ try {
     dialog('yes')
     await s.until('승인된 것', `document.getElementById('verdict').textContent === '승인됨'`)
     assert.equal(await s.said('approval'), '명세를 승인함')
-    assert.match(await s.said('lately'), /마지막 승인.*Studio/)
+    // 언제 승인했는지는 승인 바로 뒤에 적힌다. 적히면 화면이 따라간다
+    await s.until('언제 승인했는지', `/마지막 승인.*Studio/.test(document.getElementById('lately').textContent)`)
     assert.equal(await s.js(`document.getElementById('ask-yes').disabled`), true)
     assert.equal(JSON.parse(readFileSync(lock, 'utf8'))['rule grows'], 'rule grows for BEST: step best >= old(best)')
     await s.shot('5-승인됨')

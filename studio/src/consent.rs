@@ -7,7 +7,7 @@ use crate::crew::Plan;
 use moru::approval::{self, Proposal};
 use moru::candidates::Pick;
 use moru::fence::Fence;
-use moru::project::Verdict;
+use moru::project::{Project, Verdict};
 use moru::registry::{self, Ask};
 use moru::review::Close;
 use moru::view::{view, Image, View};
@@ -274,6 +274,18 @@ pub fn inset(s: &str) -> String {
     plain(s).replace('\n', "\n        ")
 }
 
+/// 언제 승인했는지와 그 뒤로 바뀐 파일을 적는다. 대장에 있는 것이라 소스와 명세가 그대로여도 달라진다
+pub fn lately(view: &mut Value, p: &Project) {
+    let (last, trouble) = match approval::last(p) {
+        Ok(y) => (y, None),
+        Err(e) => (None, Some(e)),
+    };
+    let files = last.as_ref().map(|y| approval::moved(p, y));
+    view["files"] = json!(files.map(|v| v.iter().map(|(how, n)| json!({ "how": how, "name": n })).collect::<Vec<_>>()));
+    view["last"] = json!(last.map(|y| json!({ "at": y.at, "via": y.via })));
+    view["trouble"] = json!(trouble);
+}
+
 impl Asked {
     pub fn of(proposal: Proposal, v: &Verdict, name: &str) -> Asked {
         let p = &proposal;
@@ -286,11 +298,6 @@ impl Asked {
         } else if !sound {
             why.push(format!("기계의 검수를 통과하지 못했습니다 (문제 {}개)", v.errors.len()));
         }
-        let (last, trouble) = match approval::last(&p.project) {
-            Ok(y) => (y, None),
-            Err(e) => (None, Some(e)),
-        };
-        let files = last.as_ref().map(|y| approval::moved(&p.project, y));
         let (unchecked, after) = (unchecked(p, v), after(p));
         let is = match (p.pending(), sound, p.first) {
             (false, ..) => "approved",
@@ -299,13 +306,12 @@ impl Asked {
             _ => "changed",
         };
         let change = |c: &approval::Change| json!({ "how": c.how(), "kind": c.kind().0, "name": c.kind().1, "old": c.old, "new": c.new });
-        let view = json!({
+        let mut view = json!({
             "is": is, "id": p.id, "can": why.is_empty(), "why": why, "first": p.first,
             "changes": p.changes.iter().map(change).collect::<Vec<_>>(),
-            "files": files.map(|v| v.iter().map(|(how, n)| json!({ "how": how, "name": n })).collect::<Vec<_>>()),
-            "last": last.map(|y| json!({ "at": y.at, "via": y.via })), "trouble": trouble,
             "checked": checked, "unchecked": unchecked, "after": after,
         });
+        lately(&mut view, &p.project);
 
         let mut b = format!("{}\n", plain(&p.project.dir.display().to_string()));
         b += &if p.first {

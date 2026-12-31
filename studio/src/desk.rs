@@ -741,9 +741,14 @@ fn attend(board: &Arc<Board>, preview: &Preview, folder: &Folder, turn: u64) {
             (seen, read) = (Some(stamp), Some(now));
         } else if read.as_ref() != Some(&now) {
             let made = book(&source);
+            // 승인은 spec.lock 이 먼저, 언제 했는지는 대장에 그다음에 적힌다. 검수가 그 사이에 읽었을 수 있다
+            let mut approval = board.now().approval.clone();
+            if let (Some(p), Some(_)) = (&source, approval.get("last")) {
+                consent::lately(&mut approval, p);
+            }
             board.change(|n| {
                 if n.turn == turn {
-                    n.book = Some(made);
+                    (n.book, n.approval) = (Some(made), approval);
                 }
             });
             read = Some(now);
