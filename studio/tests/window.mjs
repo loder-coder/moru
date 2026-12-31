@@ -67,13 +67,16 @@ async function studio(...args) {
     stdio: ['ignore', 'inherit', 'inherit'],
   })
   const gone = new Promise(r => app.once('exit', r))
+  // GitHub 의 기계에서는 처음 뜨는 데 보통 8초, 길게는 35초 넘게 걸리는 것을 보았다. 끝나 버리면 기다리지 않는다
   let page
-  for (let i = 0; i < 120 && !page && app.exitCode === null; i++) {
+  const began = performance.now(), took = () => Math.round((performance.now() - began) / 1000)
+  while (!page && took() < 120 && app.exitCode === null) {
     await nap(250)
     page = (await pages())?.find(p => p.type === 'page' && p.url.includes('tauri'))
   }
+  if (page && took() >= 10) console.log(`창이 뜨는 데 ${took()}초 걸림`)
   if (!page) {
-    const why = app.exitCode !== null ? `Studio 가 ${app.exitCode} 로 끝남` : await pages() ? 'Studio 의 화면이 없음' : `${PORT} 이 열리지 않음`
+    const why = app.exitCode !== null ? `Studio 가 ${app.exitCode} 로 끝남` : await pages() ? 'Studio 의 화면이 없음' : `${took()}초가 지나도 ${PORT} 이 열리지 않음`
     app.kill()
     assert.fail(`Studio 의 화면에 닿지 못함: ${why}`)
   }
